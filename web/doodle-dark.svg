@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="0 0 240 240" fill="none" stroke="#dcdad2" stroke-opacity="0.06" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Chat bubble -->
+  <path d="M22 26h28a6 6 0 0 1 6 6v14a6 6 0 0 1-6 6H34l-8 7v-7h-4a6 6 0 0 1-6-6V32a6 6 0 0 1 6-6z"/>
+  <circle cx="29" cy="39" r="1.4" fill="#dcdad2" fill-opacity="0.06"/>
+  <circle cx="36" cy="39" r="1.4" fill="#dcdad2" fill-opacity="0.06"/>
+  <circle cx="43" cy="39" r="1.4" fill="#dcdad2" fill-opacity="0.06"/>
+  <!-- Padlock -->
+  <rect x="94" y="28" width="20" height="16" rx="3"/>
+  <path d="M98 28v-5a6 6 0 0 1 12 0v5"/>
+  <circle cx="104" cy="36" r="1.5"/>
+  <!-- Paper plane -->
+  <path d="M164 26l28 11-13 5-5 13-10-29z"/>
+  <path d="M179 42l13-5"/>
+  <!-- Camera -->
+  <rect x="28" y="96" width="28" height="20" rx="4"/>
+  <path d="M35 96l3-4h8l3 4"/>
+  <circle cx="42" cy="106" r="5"/>
+  <!-- Smile -->
+  <circle cx="112" cy="106" r="13"/>
+  <circle cx="107" cy="103" r="1.2" fill="#dcdad2" fill-opacity="0.06"/>
+  <circle cx="117" cy="103" r="1.2" fill="#dcdad2" fill-opacity="0.06"/>
+  <path d="M106 110c2 3 10 3 12 0"/>
+  <!-- Key -->
+  <circle cx="176" cy="102" r="6"/>
+  <path d="M182 102h18m-5 0v5m-5-5v4"/>
+  <!-- Music note -->
+  <path d="M40 184v-20l16-4v18"/>
+  <circle cx="36" cy="184" r="4"/>
+  <circle cx="52" cy="178" r="4"/>
+  <!-- Envelope -->
+  <rect x="96" y="168" width="30" height="20" rx="3"/>
+  <path d="M97 170l14 10 14-10"/>
+  <!-- Star -->
+  <path d="M184 162l3.8 7.8 8.6 1.2-6.2 6.1 1.5 8.6-7.7-4.1-7.7 4.1 1.5-8.6-6.2-6.1 8.6-1.2z"/>
+  <!-- Small accents -->
+  <path d="M74 68l5 5m0-5l-5 5"/>
+  <circle cx="144" cy="64" r="3"/>
+  <path d="M214 66c3-3 7 1 4 4l-4 4-4-4c-3-3 1-7 4-4z"/>
+  <circle cx="72" cy="144" r="3"/>
+  <path d="M148 136h10m-5-5v10"/>
+  <path d="M212 142a6 6 0 1 0 6-6"/>
+  <path d="M20 218h14m-14 5h9"/>
+  <circle cx="146" cy="216" r="4"/>
+  <path d="M210 212l8 8m0-8l-8 8"/>
+</svg>

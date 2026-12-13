@@ -1,0 +1,63 @@
+/* Beacon AAA declarative theme — targets WCAG AAA (>= 7:1) contrast in both Light and Dark. */
+
+:root[data-theme="beacon"] {
+  --header-bg: light-dark(#141414, #0a0a0a);
+  --header-fg: #ffffff;
+  --header-muted: light-dark(#e0e0e0, #d4d4d4);
+  --tab-bg: light-dark(#f0f0f0, #121212);
+  --tab-fg: light-dark(#262626, #d4d4d4);
+  --tab-active-fg: light-dark(#000000, #ffffff);
+  --list-bg: light-dark(#ffffff, #0a0a0a);
+  --list-hover: light-dark(#f0f0f0, #1a1a1a);
+  --list-active: light-dark(#e3e3e3, #242424);
+  --surface-bg: light-dark(#ffffff, #121212);
+  --surface-subtle: light-dark(#f0f0f0, #1a1a1a);
+  --composer-pill-bg: light-dark(#ffffff, #121212);
+  --input-bg: light-dark(#ffffff, #0a0a0a);
+  --input-border: light-dark(#595959, #949494);
+  --divider: light-dark(#767676, #595959);
+  --canvas-bg: light-dark(#fafafa, #0a0a0a);
+  --bubble-out: light-dark(#e3f2e7, #0d3822);
+  --bubble-in: light-dark(#ffffff, #1a1a1a);
+  --bubble-status: light-dark(#ebebeb, #1f1f1f);
+  --date-pill-bg: light-dark(#ffffff, #1f1f1f);
+  --date-pill-fg: light-dark(#1a1a1a, #f5f5f5);
+  --accent-green: light-dark(#006124, #66f2a8);
+  --accent-green-dark: light-dark(#004d1c, #40e692);
+  --accent-btn-bg: light-dark(#006124, #66f2a8);
+  --accent-btn-hover: light-dark(#004d1c, #8bf7be);
+  --accent-btn-fg: light-dark(#ffffff, #0a0a0a);
+  --link-in: light-dark(#005a21, #66f2a8);
+  --link-out: light-dark(#004a1b, #9afad0);
+  --text-primary: light-dark(#0a0a0a, #ffffff);
+  --text-secondary: light-dark(#2b2b2b, #dcdcdc);
+  --text-muted: light-dark(#454545, #bdbdbd);
+  --footer-in: light-dark(#333333, #d4d4d4);
+  --footer-out: light-dark(#1e3826, #d0f2de);
+  --sender-fg: light-dark(#0b4488, #99ccff);
+  --error-fg: light-dark(#990000, #ffb3ad);
+  --icon-fg: light-dark(#0a0a0a, #ffffff);
+  --send-disabled: light-dark(#767676, #767676);
+  --scrollbar-thumb: light-dark(#595959, #a6a6a6);
+  --verify-empty: light-dark(#949494, #595959);
+}
+
+:root[data-theme="beacon"]:not([data-ui="rams"]) .bubble,
+:root[data-theme="beacon"]:not([data-ui="rams"]) .composer-pill {
+  border: 1px solid var(--input-border);
+}
+
+:root[data-theme="beacon"] :focus-visible {
+  outline-width: 3px;
+}
+
+/* Preserve full stroke weights in WCAG AAA high-legibility theme */
+:root[data-theme="beacon"]:has(> head > meta[name="color-scheme"][content="dark"]),
+:root[data-theme="beacon"]:not(:has(> head > meta[name="color-scheme"][content="light"])) {
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --fw-bold: 700;
+  --bold-tracking: 0em;
+  --bold-fg: inherit;
+}

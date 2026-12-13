@@ -1,0 +1,43 @@
+/* OpenClaw Claw declarative theme for Dreimal WebGUI (Light & Dark via light-dark()). */
+
+:root[data-theme="claw"] {
+  --header-bg: light-dark(#20232a, #161920);
+  --header-fg: #f4f5f7;
+  --header-muted: light-dark(#c7cbd4, #9aa0ad);
+  --tab-bg: light-dark(#f2f3f5, #14171d);
+  --tab-fg: light-dark(#4b505c, #9aa0ad);
+  --tab-active-fg: light-dark(#15171c, #f4f5f7);
+  --list-bg: light-dark(#ffffff, #14171d);
+  --list-hover: light-dark(#f4f5f7, #1c2029);
+  --list-active: light-dark(#eaecf0, #252a35);
+  --surface-bg: light-dark(#ffffff, #181b22);
+  --surface-subtle: light-dark(#f4f5f7, #20242e);
+  --composer-pill-bg: light-dark(#eef0f3, #232833);
+  --input-bg: light-dark(#ffffff, #101318);
+  --input-border: light-dark(#cfd3dc, #323846);
+  --divider: light-dark(#e2e4ea, #262b36);
+  --canvas-bg: light-dark(#f4f5f7, #111318);
+  --bubble-out: light-dark(#fdeae4, #3d221c);
+  --bubble-in: light-dark(#ffffff, #1e222b);
+  --bubble-status: light-dark(#e7e9ef, #1d212a);
+  --date-pill-bg: light-dark(rgba(255, 255, 255, 0.9), rgba(30, 34, 43, 0.94));
+  --date-pill-fg: light-dark(#4b505c, #cfd4de);
+  --accent-green: light-dark(#c84628, #ff7a59);
+  --accent-green-dark: light-dark(#a9381d, #e86545);
+  --accent-btn-bg: light-dark(#c24124, #ff7a59);
+  --accent-btn-hover: light-dark(#a6361c, #ff9175);
+  --accent-btn-fg: light-dark(#ffffff, #111318);
+  --link-in: light-dark(#b83c20, #ff8669);
+  --link-out: light-dark(#9e3017, #ffa690);
+  --text-primary: light-dark(#161920, #f4f5f7);
+  --text-secondary: light-dark(#4b505c, #b7bcc7);
+  --text-muted: light-dark(#646a78, #949aa8);
+  --footer-in: light-dark(#5c6270, #a7adb9);
+  --footer-out: light-dark(#6b483f, #e5b7ab);
+  --sender-fg: light-dark(#2457a8, #7db4ff);
+  --error-fg: light-dark(#c22727, #ff8a80);
+  --icon-fg: light-dark(#2e323c, #d4d8e0);
+  --send-disabled: light-dark(#b4b9c4, #525866);
+  --scrollbar-thumb: light-dark(rgba(22, 25, 32, 0.25), #686f80);
+  --verify-empty: light-dark(#cfd4de, #343a48);
+}

@@ -1,0 +1,41 @@
+/* Self-hosted SIL OFL variable font: Inter v4.1 (rsms.me/inter). */
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("inter-variable.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Inter";
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("inter-variable-italic.woff2") format("woff2");
+}
+
+:root[data-font="inter"] {
+  --font-ui: "Inter", system-ui, -apple-system, sans-serif;
+  --font-chat: "Inter", system-ui, -apple-system, sans-serif;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+/* --- dark-weight-calibration:start --- */
+:root[data-font="inter"]:not([data-theme="beacon"]):has(> head > meta[name="color-scheme"][content="dark"]) {
+  --fw-regular: 355;
+  --fw-medium: 415;
+  --fw-semibold: 470;
+  --fw-bold: 525;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-font="inter"]:not([data-theme="beacon"]):not(:has(> head > meta[name="color-scheme"][content="light"])) {
+  --fw-regular: 355;
+  --fw-medium: 415;
+  --fw-semibold: 470;
+  --fw-bold: 525;
+  }
+}
+/* --- dark-weight-calibration:end --- */

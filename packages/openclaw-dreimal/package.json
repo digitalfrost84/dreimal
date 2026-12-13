@@ -1,0 +1,33 @@
+{
+  "name": "openclaw-dreimal",
+  "version": "0.3.0",
+  "private": true,
+  "description": "OpenClaw channel plugin for Dreimal (Mode A personal assist + Mode B dedicated Threema 2.0 bot profiles).",
+  "type": "module",
+  "peerDependencies": {
+    "openclaw": ">=2026.12.7"
+  },
+  "peerDependenciesMeta": {
+    "openclaw": {
+      "optional": true
+    }
+  },
+  "openclaw": {
+    "compat": {
+      "pluginApi": ">=2026.12.7"
+    },
+    "extensions": [
+      "./index.ts"
+    ],
+    "channel": {
+      "id": "dreimal",
+      "label": "Dreimal (Threema 2.0)",
+      "selectionLabel": "Threema 2.0 (Dreimal daemon)",
+      "detailLabel": "Threema 2.0 Multi-Device",
+      "docsPath": "/channels/dreimal",
+      "docsLabel": "dreimal",
+      "blurb": "Self-hosted Threema 2.0 Multi-Device via isolated local Dreimal daemons (assist & dedicated bot modes).",
+      "markdownCapable": true
+    }
+  }
+}

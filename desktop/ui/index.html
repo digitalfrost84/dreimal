@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Threema Desktop — Einstellungen</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="header">
+      <div class="brand">
+        <span class="brand-dot" id="status-dot" aria-hidden="true"></span>
+        <div>
+          <h1>Threema Desktop</h1>
+          <p class="subtitle" id="status-text">Nicht verbunden</p>
+        </div>
+      </div>
+      <button type="button" id="open-chat-btn" class="btn btn-secondary" hidden>Chat öffnen</button>
+    </header>
+
+    <form id="settings-form" class="card" novalidate>
+      <section class="section">
+        <span class="field-label">Betriebsmodus</span>
+        <div class="mode-tabs" role="radiogroup" aria-label="Betriebsmodus">
+          <label class="mode-tab" id="mode-tab-local">
+            <input type="radio" name="conn-mode" value="local">
+            <span>
+              <strong>Lokal (All-in-One)</strong>
+              <small>Kein eigener Server nötig — Core läuft direkt auf diesem PC</small>
+            </span>
+          </label>
+          <label class="mode-tab" id="mode-tab-remote">
+            <input type="radio" name="conn-mode" value="remote" checked>
+            <span>
+              <strong>Remote-Server</strong>
+              <small>Verbindet mit bestehendem <code>Dreimal</code>-Daemon</small>
+            </span>
+          </label>
+        </div>
+      </section>
+
+      <!-- LOCAL STANDALONE PANEL -->
+      <section id="local-panel" class="mode-panel" hidden>
+        <div id="local-unavailable" class="notice notice-warn" hidden>
+          In diesem Build ist kein lokaler Core gebündelt. Nutze die All-in-One-Version oder den Remote-Modus.
+        </div>
+
+        <div id="local-unpaired-box" class="local-box" hidden>
+          <div class="label-row">
+            <span class="field-label">Mit Threema-App koppeln</span>
+            <span class="badge badge-neutral" id="pair-phase-badge">Nicht gekoppelt</span>
+          </div>
+          <p class="hint">
+            Scanne den QR-Code in deiner Threema-App unter
+            <strong>Einstellungen → Verknüpfte Geräte → Gerät hinzufügen</strong>.
+            Alle Daten bleiben lokal &amp; verschlüsselt auf diesem PC.
+          </p>
+
+          <div id="pair-qr-wrap" class="pair-qr-wrap" hidden>
+            <img id="pair-qr-img" class="pair-qr-img" alt="Threema Kopplungs-QR-Code">
+            <p class="hint">QR-Code mit der Threema-App scannen…</p>
+          </div>
+
+          <div id="pair-emoji-wrap" class="pair-emoji-wrap" hidden>
+            <p class="field-label">Bestätige diese 3 Emojis in deiner Threema-App:</p>
+            <div id="pair-emojis" class="pair-emojis" aria-live="polite"></div>
+          </div>
+
+          <div id="pair-progress-wrap" class="pair-progress-wrap" hidden>
+            <p class="hint" id="pair-progress-text">Verbindung wird hergestellt…</p>
+          </div>
+
+          <div class="local-actions">
+            <button type="button" id="start-pair-btn" class="btn btn-primary">QR-Code anzeigen &amp; koppeln</button>
+            <button type="button" id="cancel-pair-btn" class="btn btn-secondary" hidden>Abbrechen</button>
+          </div>
+        </div>
+
+        <div id="local-paired-box" class="local-box" hidden>
+          <div class="label-row">
+            <span class="field-label">Lokales Threema-Profil</span>
+            <span class="badge" id="local-status-badge">Gekoppelt</span>
+          </div>
+          <p class="hint">
+            Dein lokaler <code>Dreimal</code>-Daemon läuft automatisch im Hintergrund auf <code>127.0.0.1</code> —
+            Passwort und Token liegen sicher im Windows Credential Manager.
+          </p>
+          <div class="local-actions">
+            <button type="button" id="reset-local-btn" class="link-btn">Lokales Profil trennen &amp; zurücksetzen</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- REMOTE SERVER PANEL -->
+      <section id="remote-panel" class="mode-panel">
+        <div class="section">
+          <label class="field-label" for="server-url">Server-URL</label>
+          <input
+            id="server-url"
+            type="url"
+            class="input"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="https://your-server.example.com:18820"
+          >
+          <p class="hint">HTTPS-URL deines <code>Dreimal</code>-Daemons (Tailscale oder lokal).</p>
+        </div>
+
+        <div class="section">
+          <div class="label-row">
+            <label class="field-label" for="webgui-token">WebGUI-Token</label>
+            <span id="token-badge" class="badge" hidden>Im Windows-Tresor gespeichert</span>
+          </div>
+          <input
+            id="webgui-token"
+            type="password"
+            class="input"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Token einfügen…"
+          >
+          <div class="hint-row">
+            <p class="hint" id="token-hint">Wird ausschließlich im Windows Credential Manager gespeichert.</p>
+            <button type="button" id="clear-token-btn" class="link-btn" hidden>Token entfernen</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- SHARED WINDOWS PREFERENCES -->
+      <section class="section">
+        <span class="field-label">Verhalten beim Schließen (Tray-Modus)</span>
+        <div class="radio-stack" role="radiogroup" aria-label="Tray-Modus">
+          <label class="radio-card">
+            <input type="radio" name="idle-mode" value="unload_webview" checked>
+            <span>
+              <strong>Sparsam im Tray (Standard)</strong>
+              <small>Entlädt WebView2 beim Schließen (~5–15 MB RAM im Remote-Modus). Rust-Client hält Tray-Badge und Windows-Toasts.</small>
+            </span>
+          </label>
+          <label class="radio-card">
+            <input type="radio" name="idle-mode" value="hide_to_tray">
+            <span>
+              <strong>Sofort öffnen (Versteckt halten)</strong>
+              <small>Versteckt das Fenster im Hintergrund für sofortiges Aufklappen.</small>
+            </span>
+          </label>
+        </div>
+      </section>
+
+      <section class="section toggles">
+        <label class="toggle-row">
+          <span>
+            <strong>Windows-Benachrichtigungen</strong>
+            <small>Native Toast-Benachrichtigung bei neuen Nachrichten</small>
+          </span>
+          <input type="checkbox" id="notifications-enabled" checked>
+        </label>
+
+        <label class="toggle-row">
+          <span>
+            <strong>Nachrichtenvorschau anzeigen</strong>
+            <small>Textvorschau im Windows-Toast anzeigen (aus = nur Absender)</small>
+          </span>
+          <input type="checkbox" id="show-preview" checked>
+        </label>
+
+        <label class="toggle-row">
+          <span>
+            <strong>Benachrichtigungston</strong>
+            <small>Windows-Standardton beim Toast abspielen</small>
+          </span>
+          <input type="checkbox" id="notification-sound" checked>
+        </label>
+
+        <label class="toggle-row">
+          <span>
+            <strong>Mit Windows starten</strong>
+            <small>Startet direkt leise im System-Tray</small>
+          </span>
+          <input type="checkbox" id="autostart-enabled">
+        </label>
+      </section>
+
+      <p id="feedback" class="feedback" role="status" hidden></p>
+
+      <footer class="actions">
+        <button type="button" id="test-btn" class="btn btn-secondary">Verbindung testen</button>
+        <button type="submit" id="save-btn" class="btn btn-primary">Speichern &amp; Öffnen</button>
+      </footer>
+    </form>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

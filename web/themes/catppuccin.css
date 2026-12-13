@@ -1,0 +1,43 @@
+/* Catppuccin declarative theme for Dreimal WebGUI (Latte Light & Mocha Dark via light-dark()). */
+
+:root[data-theme="catppuccin"] {
+  --header-bg: light-dark(#4c4f69, #181825);
+  --header-fg: #cdd6f4;
+  --header-muted: light-dark(#bcc0cc, #9399b2);
+  --tab-bg: light-dark(#e6e9ef, #181825);
+  --tab-fg: light-dark(#5c5f77, #a6adc8);
+  --tab-active-fg: light-dark(#313347, #cdd6f4);
+  --list-bg: light-dark(#eff1f5, #1e1e2e);
+  --list-hover: light-dark(#e6e9ef, #27273a);
+  --list-active: light-dark(#dce0e8, #313244);
+  --surface-bg: light-dark(#ffffff, #1e1e2e);
+  --surface-subtle: light-dark(#e6e9ef, #27273a);
+  --composer-pill-bg: light-dark(#e6e9ef, #313244);
+  --input-bg: light-dark(#ffffff, #181825);
+  --input-border: light-dark(#bcc0cc, #45475a);
+  --divider: light-dark(#dce0e8, #313244);
+  --canvas-bg: light-dark(#e6e9ef, #11111b);
+  --bubble-out: light-dark(#d9f0de, #243b37);
+  --bubble-in: light-dark(#ffffff, #252536);
+  --bubble-status: light-dark(#dce0e8, #1e1e2e);
+  --date-pill-bg: light-dark(rgba(255, 255, 255, 0.92), rgba(30, 30, 46, 0.92));
+  --date-pill-fg: light-dark(#4c4f69, #cdd6f4);
+  --accent-green: light-dark(#1e66f5, #89b4fa);
+  --accent-green-dark: light-dark(#1752c7, #74c7ec);
+  --accent-btn-bg: light-dark(#1a5ce0, #a6e3a1);
+  --accent-btn-hover: light-dark(#144ab8, #b8ebb4);
+  --accent-btn-fg: light-dark(#ffffff, #11111b);
+  --link-in: light-dark(#1a5ce0, #89b4fa);
+  --link-out: light-dark(#15509e, #a6e3a1);
+  --text-primary: light-dark(#2b2d3f, #cdd6f4);
+  --text-secondary: light-dark(#4c4f69, #bac2de);
+  --text-muted: light-dark(#575a73, #a6adc8);
+  --footer-in: light-dark(#575a73, #a6adc8);
+  --footer-out: light-dark(#325041, #b4d8c8);
+  --sender-fg: light-dark(#7232c4, #cba6f7);
+  --error-fg: light-dark(#c20d31, #f38ba8);
+  --icon-fg: light-dark(#4c4f69, #cdd6f4);
+  --send-disabled: light-dark(#acb0be, #585b70);
+  --scrollbar-thumb: light-dark(rgba(76, 79, 105, 0.28), #585b70);
+  --verify-empty: light-dark(#ccd0da, #45475a);
+}

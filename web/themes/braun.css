@@ -1,0 +1,170 @@
+/*
+ * Braun / Dieter Rams declarative theme for Dreimal WebGUI.
+ * Light: Lichtgrau / Alabaster housing (SK 4 / ET 66) + Braun Signalorange.
+ * Dark: Atelier matte black anodized aluminum (R4 / CC4) + warm off-white & Signalorange.
+ * Disables doodle wallpaper, removes decorative shadows, tightens corner radii,
+ * and uses hairline 1px construction seams.
+ */
+
+:root[data-theme="braun"] {
+  --header-bg: light-dark(#2b2b29, #121211);
+  --header-fg: #f5f4ef;
+  --header-muted: light-dark(#b5b2a8, #9e9c94);
+  --tab-bg: light-dark(#eae8e1, #181816);
+  --tab-fg: light-dark(#4a4943, #a6a49c);
+  --tab-active-fg: light-dark(#181816, #f2f0ea);
+  --list-bg: light-dark(#f5f4ef, #181816);
+  --list-hover: light-dark(#ebe9e2, #21211e);
+  --list-active: light-dark(#e2dfd6, #2a2926);
+  --surface-bg: light-dark(#f7f6f2, #1c1c1a);
+  --surface-subtle: light-dark(#eae8e1, #242421);
+  --composer-pill-bg: light-dark(#ffffff, #141413);
+  --input-bg: light-dark(#ffffff, #141413);
+  --input-border: light-dark(#9e9b91, #57564f);
+  --divider: light-dark(#d4d1c7, #2e2e2a);
+  --canvas-bg: light-dark(#e8e6de, #131312);
+  --canvas-doodle: none;
+
+  --bubble-out: light-dark(#e4e1d6, #2c2a25);
+  --bubble-in: light-dark(#fcfbf8, #20201d);
+  --bubble-status: light-dark(#dfddd4, #1e1e1c);
+  --bubble-shadow: none;
+  --date-pill-bg: light-dark(#f5f4ef, #1c1c1a);
+  --date-pill-fg: light-dark(#4a4943, #b8b6ae);
+
+  --accent-green: light-dark(#bf420e, #f26829);
+  --accent-green-dark: light-dark(#9c3409, #d9541a);
+  --accent-btn-bg: light-dark(#bf420e, #f26829);
+  --accent-btn-hover: light-dark(#9c3409, #ff7d42);
+  --accent-btn-fg: light-dark(#ffffff, #141413);
+  --link-in: light-dark(#a8380b, #ff844d);
+  --link-out: light-dark(#912f08, #ff9666);
+
+  --text-primary: light-dark(#181816, #efede6);
+  --text-secondary: light-dark(#4a4943, #bab8b0);
+  --text-muted: light-dark(#595750, #9d9b92);
+  --footer-in: light-dark(#595750, #a5a39a);
+  --footer-out: light-dark(#4a4841, #bab7ad);
+  --sender-fg: light-dark(#24557a, #82b8e0);
+  --error-fg: light-dark(#b82520, #ff7b73);
+
+  --icon-fg: light-dark(#2b2b29, #dad8d0);
+  --icon-hover: light-dark(rgba(24, 24, 22, 0.07), rgba(239, 237, 230, 0.09));
+  --send-disabled: light-dark(#9e9b91, #5c5b55);
+  --send-hover: light-dark(rgba(191, 66, 14, 0.12), rgba(242, 104, 41, 0.16));
+  --chip-bg: light-dark(#f5f4ef, #1c1c1a);
+  --chip-border: light-dark(#cbc8be, #3a3934);
+  --file-bg: light-dark(rgba(24, 24, 22, 0.05), rgba(239, 237, 230, 0.06));
+  --file-hover: light-dark(rgba(24, 24, 22, 0.09), rgba(239, 237, 230, 0.11));
+  --scrollbar-thumb: light-dark(#b0ada3, #4f4e48);
+  --scrollbar-thumb-hover: light-dark(#8c897f, #6b6a63);
+  --verify-empty: light-dark(#cbc8be, #3b3a35);
+  --shadow-card: light-dark(0 2px 12px rgba(0, 0, 0, 0.12), 0 4px 20px rgba(0, 0, 0, 0.45));
+  --shadow-popover: light-dark(0 2px 10px rgba(0, 0, 0, 0.12), 0 4px 16px rgba(0, 0, 0, 0.45));
+
+  --bubble-radius: 4px;
+  --bubble-tail-radius: 2px;
+}
+
+/* Override dark-mode doodle rule from tokens.css so Braun stays cleanly matte */
+:root[data-theme="braun"]:has(> head > meta[name="color-scheme"][content="dark"]),
+:root[data-theme="braun"]:has(> head > meta[name="color-scheme"][content="light"]) {
+  --canvas-doodle: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="braun"]:not(:has(> head > meta[name="color-scheme"][content="light"])) {
+    --canvas-doodle: none;
+  }
+}
+
+/* Structural Braun precision for Standard UI */
+:root[data-theme="braun"]:not([data-ui="rams"]) .bubble {
+  border: 1px solid var(--divider);
+}
+
+:root[data-theme="braun"]:not([data-ui="rams"]) .msg-row.outbound .bubble {
+  border-right: 2px solid var(--accent-green);
+}
+
+:root[data-theme="braun"]:not([data-ui="rams"]) .msg-row.outbound.group-cont .bubble,
+:root[data-theme="braun"]:not([data-ui="rams"]) .msg-row.inbound.group-cont .bubble {
+  border-radius: 4px;
+}
+
+:root[data-theme="braun"]:not([data-ui="rams"]) .date-pill {
+  border-radius: 2px;
+  border: 1px solid var(--divider);
+  box-shadow: none;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  font-size: 0.7rem;
+}
+
+:root[data-theme="braun"]:not([data-ui="rams"]) .composer-pill {
+  border-radius: 4px;
+  border: 1px solid var(--input-border);
+}
+
+:root[data-theme="braun"]:not([data-ui="rams"]) .send-btn {
+  border-radius: 4px;
+  box-shadow: none;
+}
+
+:root[data-theme="braun"]:not([data-ui="rams"]) .search-input,
+:root[data-theme="braun"]:not([data-ui="rams"]) .login-input,
+:root[data-theme="braun"]:not([data-ui="rams"]) .login-button,
+:root[data-theme="braun"]:not([data-ui="rams"]) .boot-secondary-btn,
+:root[data-theme="braun"]:not([data-ui="rams"]) .login-card,
+:root[data-theme="braun"]:not([data-ui="rams"]) .settings-dialog,
+:root[data-theme="braun"]:not([data-ui="rams"]) .segmented,
+:root[data-theme="braun"]:not([data-ui="rams"]) .seg-btn,
+:root[data-theme="braun"]:not([data-ui="rams"]) .theme-card,
+:root[data-theme="braun"]:not([data-ui="rams"]) .font-option,
+:root[data-theme="braun"]:not([data-ui="rams"]) .action-btn,
+:root[data-theme="braun"]:not([data-ui="rams"]) .emoji-popover,
+:root[data-theme="braun"]:not([data-ui="rams"]) .scroll-bottom-btn,
+:root[data-theme="braun"]:not([data-ui="rams"]) .text-btn,
+:root[data-theme="braun"]:not([data-ui="rams"]) .bubble-media-img,
+:root[data-theme="braun"]:not([data-ui="rams"]) .bubble-file-link,
+:root[data-theme="braun"]:not([data-ui="rams"]) .reaction-chip,
+:root[data-theme="braun"]:not([data-ui="rams"]) .conn-badge {
+  border-radius: 4px;
+}
+
+:root[data-theme="braun"]:not([data-ui="rams"]) .avatar {
+  border-radius: 4px;
+  border: 1px solid var(--divider);
+}
+
+:root[data-theme="braun"]:not([data-ui="rams"]) .avatar-img {
+  border-radius: 3px;
+}
+
+:root[data-theme="braun"]:not([data-ui="rams"]) .avatar[class*="color-"] {
+  background: light-dark(#dcd9ce, #2c2b27);
+  color: light-dark(#2b2b29, #efede6);
+}
+
+:root[data-theme="braun"]:not([data-ui="rams"]) .unread-pill {
+  border-radius: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-theme="braun"]:not([data-ui="rams"]) .chat-row-meta,
+:root[data-theme="braun"]:not([data-ui="rams"]) .bubble-footer {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Keep verification dots strictly green/amber/red even with orange UI accent */
+:root[data-theme="braun"] .verify-dot.level-high {
+  background: light-dark(#2e7d32, #4cd97b);
+}
+
+:root[data-theme="braun"] .verify-dot.level-medium {
+  background: light-dark(#c78600, #f0b429);
+}
+
+:root[data-theme="braun"] .verify-dot.level-low {
+  background: light-dark(#b82520, #ff6b63);
+}

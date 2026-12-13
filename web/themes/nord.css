@@ -1,0 +1,43 @@
+/* Nord declarative theme for Dreimal WebGUI (Light & Dark via light-dark()). */
+
+:root[data-theme="nord"] {
+  --header-bg: light-dark(#3b4252, #242933);
+  --header-fg: #eceff4;
+  --header-muted: light-dark(#d8dee9, #9aa5b8);
+  --tab-bg: light-dark(#e5e9f0, #292f3b);
+  --tab-fg: light-dark(#4c566a, #9aa5b8);
+  --tab-active-fg: light-dark(#2e3440, #eceff4);
+  --list-bg: light-dark(#f8f9fc, #242933);
+  --list-hover: light-dark(#eceff4, #2e3440);
+  --list-active: light-dark(#e2e8f0, #374050);
+  --surface-bg: light-dark(#ffffff, #292f3b);
+  --surface-subtle: light-dark(#eceff4, #303746);
+  --composer-pill-bg: light-dark(#e5e9f0, #343c4c);
+  --input-bg: light-dark(#ffffff, #1f242d);
+  --input-border: light-dark(#c5cedb, #434c5e);
+  --divider: light-dark(#d8dee9, #363e4f);
+  --canvas-bg: light-dark(#eceff4, #1c2028);
+  --bubble-out: light-dark(#d8e6f0, #2b4359);
+  --bubble-in: light-dark(#ffffff, #2e3440);
+  --bubble-status: light-dark(#dfe5ee, #292f3b);
+  --date-pill-bg: light-dark(rgba(255, 255, 255, 0.9), rgba(46, 52, 64, 0.92));
+  --date-pill-fg: light-dark(#434c5e, #d8dee9);
+  --accent-green: light-dark(#4c6a92, #88c0d0);
+  --accent-green-dark: light-dark(#3b5678, #6baac0);
+  --accent-btn-bg: light-dark(#456287, #88c0d0);
+  --accent-btn-hover: light-dark(#38506e, #9ed0de);
+  --accent-btn-fg: light-dark(#ffffff, #1c2028);
+  --link-in: light-dark(#3b5c82, #88c0d0);
+  --link-out: light-dark(#2e4b6b, #a3d7e6);
+  --text-primary: light-dark(#232833, #eceff4);
+  --text-secondary: light-dark(#4c566a, #c2cbd9);
+  --text-muted: light-dark(#5e697d, #98a4b8);
+  --footer-in: light-dark(#556075, #a9b4c7);
+  --footer-out: light-dark(#3d5266, #bdd6ea);
+  --sender-fg: light-dark(#456287, #8fbcbb);
+  --error-fg: light-dark(#b03a48, #f29ca3);
+  --icon-fg: light-dark(#3b4252, #d8dee9);
+  --send-disabled: light-dark(#aeb8c7, #596478);
+  --scrollbar-thumb: light-dark(rgba(59, 66, 82, 0.28), #6b768c);
+  --verify-empty: light-dark(#cbd5e1, #434c5e);
+}

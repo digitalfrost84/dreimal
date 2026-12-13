@@ -1,0 +1,271 @@
+{
+  "version": 2,
+  "defaultTheme": "threema",
+  "defaultFont": "system",
+  "defaultColorScheme": "system",
+  "themes": [
+    {
+      "id": "threema",
+      "name": "Threema",
+      "description": "Offizielle Threema-Optik (warmes Anthrazit & Waldgrün)",
+      "css": null,
+      "minContrast": 4.5,
+      "themeColor": { "light": "#424242", "dark": "#242422" },
+      "swatches": { "light": ["#efebe9", "#dff0d8", "#05a63f"], "dark": ["#151513", "#134731", "#40e692"] }
+    },
+    {
+      "id": "nord",
+      "name": "Nord",
+      "description": "Arktisches Blaugrau & Frost-Akzente (Hell & Dunkel)",
+      "css": "/themes/nord.css",
+      "minContrast": 4.5,
+      "themeColor": { "light": "#3b4252", "dark": "#242933" },
+      "swatches": { "light": ["#eceff4", "#d8e6f0", "#4c6a92"], "dark": ["#242933", "#2b4359", "#88c0d0"] }
+    },
+    {
+      "id": "solarized",
+      "name": "Solarized",
+      "description": "Klassisches warmes Pergament & Tiefpetrol (Hell & Dunkel)",
+      "css": "/themes/solarized.css",
+      "minContrast": 4.5,
+      "themeColor": { "light": "#073642", "dark": "#002029" },
+      "swatches": { "light": ["#fdf6e3", "#dcebd3", "#268bd2"], "dark": ["#002b36", "#0b4445", "#2aa198"] }
+    },
+    {
+      "id": "dracula",
+      "name": "Dracula",
+      "description": "Alucard-Hell & klassisches Dracula-Violett (Hell & Dunkel)",
+      "css": "/themes/dracula.css",
+      "minContrast": 4.5,
+      "themeColor": { "light": "#282a36", "dark": "#1e1f29" },
+      "swatches": { "light": ["#f8f8f2", "#eae2fa", "#6d28d9"], "dark": ["#282a36", "#3e315c", "#bd93f9"] }
+    },
+    {
+      "id": "catppuccin",
+      "name": "Catppuccin",
+      "description": "Sanfte Pastell-Klassiker: Latte (Hell) & Mocha (Dunkel)",
+      "css": "/themes/catppuccin.css",
+      "minContrast": 4.5,
+      "themeColor": { "light": "#4c4f69", "dark": "#181825" },
+      "swatches": { "light": ["#eff1f5", "#d9f0de", "#1e66f5"], "dark": ["#1e1e2e", "#243b37", "#a6e3a1"] }
+    },
+    {
+      "id": "gruvbox",
+      "name": "Gruvbox",
+      "description": "Warme Retro-Palette mit Bernstein & Oliv (Hell & Dunkel)",
+      "css": "/themes/gruvbox.css",
+      "minContrast": 4.5,
+      "themeColor": { "light": "#3c3836", "dark": "#1d2021" },
+      "swatches": { "light": ["#fbf1c7", "#dce5be", "#79740e"], "dark": ["#282828", "#344225", "#b8bb26"] }
+    },
+    {
+      "id": "tokyo-night",
+      "name": "Tokyo Night",
+      "description": "Klares Indigo & Eisblau: Day (Hell) & Night (Dunkel)",
+      "css": "/themes/tokyo-night.css",
+      "minContrast": 4.5,
+      "themeColor": { "light": "#3760bf", "dark": "#16161e" },
+      "swatches": { "light": ["#e6e7ed", "#d5e2f7", "#2e58b8"], "dark": ["#1a1b26", "#243554", "#7aa2f7"] }
+    },
+    {
+      "id": "claw",
+      "name": "OpenClaw",
+      "description": "Klares Graphit & Korall-Akzent im OpenClaw-Stil",
+      "css": "/themes/claw.css",
+      "minContrast": 4.5,
+      "themeColor": { "light": "#20232a", "dark": "#161920" },
+      "swatches": { "light": ["#f4f5f7", "#fdeae4", "#c84628"], "dark": ["#111318", "#3d221c", "#ff7a59"] }
+    },
+    {
+      "id": "midnight",
+      "name": "AMOLED Midnight",
+      "description": "Echtes OLED-Schwarz mit Threema-Smaragd",
+      "css": "/themes/midnight.css",
+      "minContrast": 4.5,
+      "themeColor": { "light": "#262626", "dark": "#000000" },
+      "swatches": { "light": ["#f2f2f2", "#d9f0e3", "#048232"], "dark": ["#000000", "#0b3826", "#40e692"] }
+    },
+    {
+      "id": "braun",
+      "name": "Braun / Rams",
+      "description": "Lichtgrau, Mattgraphit & Signalorange — ohne Doodle, gestrafftes Raster",
+      "css": "/themes/braun.css",
+      "minContrast": 4.5,
+      "themeColor": { "light": "#2b2b29", "dark": "#121211" },
+      "swatches": { "light": ["#e8e6de", "#e4e1d6", "#bf420e"], "dark": ["#131312", "#2c2a25", "#f26829"] }
+    },
+    {
+      "id": "beacon",
+      "name": "Beacon (AAA)",
+      "description": "Maximaler Kontrast (WCAG AAA ≥ 7:1) für Sonnenlicht & beste Lesbarkeit",
+      "css": "/themes/beacon.css",
+      "minContrast": 7.0,
+      "themeColor": { "light": "#141414", "dark": "#0a0a0a" },
+      "swatches": { "light": ["#ffffff", "#e3f2e7", "#006124"], "dark": ["#0a0a0a", "#0d3822", "#66f2a8"] }
+    }
+  ],
+  "fonts": [
+    {
+      "id": "system",
+      "category": "Sans-Serif (UI & Chat)",
+      "name": "System (Roboto / Segoe)",
+      "description": "Native Betriebssystem-Schrift, null Download",
+      "css": null,
+      "stack": "\"Roboto\", \"Segoe UI\", system-ui, -apple-system, sans-serif",
+      "chatStack": "\"Roboto\", \"Segoe UI\", system-ui, -apple-system, sans-serif"
+    },
+    {
+      "id": "inter",
+      "category": "Sans-Serif (UI & Chat)",
+      "name": "Inter",
+      "description": "Favorit #1 · Screen-first UI-Sans mit präzisen OpenType-Ziffern",
+      "css": "/fonts/inter.css",
+      "stack": "\"Inter\", system-ui, -apple-system, sans-serif",
+      "chatStack": "\"Inter\", system-ui, -apple-system, sans-serif"
+    },
+    {
+      "id": "geist",
+      "category": "Sans-Serif (UI & Chat)",
+      "name": "Geist",
+      "description": "Screen-first Ruhe · klare geometrische Grotesque",
+      "css": "/fonts/geist.css",
+      "stack": "\"Geist\", system-ui, -apple-system, sans-serif",
+      "chatStack": "\"Geist\", system-ui, -apple-system, sans-serif"
+    },
+    {
+      "id": "plus-jakarta-sans",
+      "category": "Sans-Serif (UI & Chat)",
+      "name": "Plus Jakarta Sans",
+      "description": "Warme, fein gearbeitete geometrische Sans",
+      "css": "/fonts/plus-jakarta-sans.css",
+      "stack": "\"Plus Jakarta Sans\", system-ui, -apple-system, sans-serif",
+      "chatStack": "\"Plus Jakarta Sans\", system-ui, -apple-system, sans-serif"
+    },
+    {
+      "id": "figtree",
+      "category": "Sans-Serif (UI & Chat)",
+      "name": "Figtree",
+      "description": "Freundliche, moderne UI-Schrift mit offener Form",
+      "css": "/fonts/figtree.css",
+      "stack": "\"Figtree\", system-ui, -apple-system, sans-serif",
+      "chatStack": "\"Figtree\", system-ui, -apple-system, sans-serif"
+    },
+    {
+      "id": "public-sans",
+      "category": "Sans-Serif (UI & Chat)",
+      "name": "Public Sans",
+      "description": "Neutrale, sachliche Klarheit für dichte Oberflächen",
+      "css": "/fonts/public-sans.css",
+      "stack": "\"Public Sans\", system-ui, -apple-system, sans-serif",
+      "chatStack": "\"Public Sans\", system-ui, -apple-system, sans-serif"
+    },
+    {
+      "id": "ibm-plex",
+      "category": "Sans-Serif (UI & Chat)",
+      "name": "IBM Plex Sans",
+      "description": "Industrielle Präzision · neutrale Humanist-Grotesque",
+      "css": "/fonts/ibm-plex-sans.css",
+      "stack": "\"IBM Plex Sans\", system-ui, -apple-system, sans-serif",
+      "chatStack": "\"IBM Plex Sans\", system-ui, -apple-system, sans-serif"
+    },
+    {
+      "id": "atkinson",
+      "category": "Sans-Serif (UI & Chat)",
+      "name": "Atkinson Hyperlegible",
+      "description": "Maximale Zeichenunterscheidung (0O / 1lI, DIN-1450-freundlich)",
+      "css": "/fonts/atkinson-hyperlegible.css",
+      "stack": "\"Atkinson Hyperlegible Next\", system-ui, -apple-system, sans-serif",
+      "chatStack": "\"Atkinson Hyperlegible Next\", system-ui, -apple-system, sans-serif"
+    },
+    {
+      "id": "space-grotesk",
+      "category": "Sans-Serif (UI & Chat)",
+      "name": "Space Grotesk",
+      "description": "Markante geometrische Tech-Grotesque",
+      "css": "/fonts/space-grotesk.css",
+      "stack": "\"Space Grotesk\", system-ui, -apple-system, sans-serif",
+      "chatStack": "\"Space Grotesk\", system-ui, -apple-system, sans-serif"
+    },
+    {
+      "id": "work-sans",
+      "category": "Sans-Serif (UI & Chat)",
+      "name": "Work Sans",
+      "description": "Entspannter Leserhythmus für längere Unterhaltungen",
+      "css": "/fonts/work-sans.css",
+      "stack": "\"Work Sans\", system-ui, -apple-system, sans-serif",
+      "chatStack": "\"Work Sans\", system-ui, -apple-system, sans-serif"
+    },
+    {
+      "id": "dm-sans",
+      "category": "Sans-Serif (UI & Chat)",
+      "name": "DM Sans",
+      "description": "Weiche, gut lesbare moderne Sans",
+      "css": "/fonts/dm-sans.css",
+      "stack": "\"DM Sans\", system-ui, -apple-system, sans-serif",
+      "chatStack": "\"DM Sans\", system-ui, -apple-system, sans-serif"
+    },
+    {
+      "id": "domine",
+      "category": "Chat-Serif (UI Sans + Nachrichten Serif)",
+      "name": "Domine",
+      "description": "Favorit-Paarung · kräftige Monitor-Serif für Chat-Nachrichten",
+      "css": "/fonts/domine.css",
+      "stack": "\"Roboto\", \"Segoe UI\", system-ui, -apple-system, sans-serif",
+      "chatStack": "\"Domine\", Georgia, \"Times New Roman\", serif"
+    },
+    {
+      "id": "literata",
+      "category": "Chat-Serif (UI Sans + Nachrichten Serif)",
+      "name": "Literata",
+      "description": "Buch-Serif für entspanntes Lesen am Bildschirm",
+      "css": "/fonts/literata.css",
+      "stack": "\"Roboto\", \"Segoe UI\", system-ui, -apple-system, sans-serif",
+      "chatStack": "\"Literata\", Georgia, \"Times New Roman\", serif"
+    },
+    {
+      "id": "bitter",
+      "category": "Chat-Serif (UI Sans + Nachrichten Serif)",
+      "name": "Bitter",
+      "description": "Kontrastarme Slab-Serif mit harmonischer x-Höhe",
+      "css": "/fonts/bitter.css",
+      "stack": "\"Roboto\", \"Segoe UI\", system-ui, -apple-system, sans-serif",
+      "chatStack": "\"Bitter\", Georgia, \"Times New Roman\", serif"
+    },
+    {
+      "id": "lora",
+      "category": "Chat-Serif (UI Sans + Nachrichten Serif)",
+      "name": "Lora",
+      "description": "Ruhige, klassische Lese-Serif für Nachrichten",
+      "css": "/fonts/lora.css",
+      "stack": "\"Roboto\", \"Segoe UI\", system-ui, -apple-system, sans-serif",
+      "chatStack": "\"Lora\", Georgia, \"Times New Roman\", serif"
+    },
+    {
+      "id": "recursive",
+      "category": "Monospace",
+      "name": "Recursive",
+      "description": "Favorit-Mono · klare Linear-Monospace mit weicher Geometrie",
+      "css": "/fonts/recursive.css",
+      "stack": "\"Recursive\", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+      "chatStack": "\"Recursive\", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+    },
+    {
+      "id": "openmono",
+      "category": "Monospace",
+      "name": "OpenMono",
+      "description": "Präzises 0.60em-Coding-Raster (SIL OFL 1.1)",
+      "css": "/fonts/openmono.css",
+      "stack": "\"OpenMono\", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+      "chatStack": "\"OpenMono\", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+    },
+    {
+      "id": "jetbrains-mono",
+      "category": "Monospace",
+      "name": "JetBrains Mono",
+      "description": "Entwickler-Klassiker mit hoher x-Höhe",
+      "css": "/fonts/jetbrains-mono.css",
+      "stack": "\"JetBrains Mono\", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+      "chatStack": "\"JetBrains Mono\", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+    }
+  ]
+}

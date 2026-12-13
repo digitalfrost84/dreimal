@@ -1,0 +1,21 @@
+states/
+
+# Build & runtime artifacts
+node_modules/
+dist/
+build/
+*.tgz
+
+# Secrets, keys, and local encrypted profile databases (NEVER commit)
+*.pw
+*.key
+*.pem
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+keystorage.bin
+profiles/
+.env
+.env.*
+
+*_TTrace_*

@@ -1,0 +1,16 @@
+{
+  "name": "dreimal-desktop",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Lightweight Dual-Mode Windows WebView2 + Rust Tray desktop client for Dreimal (Local All-in-One + Remote)",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build --bundles nsis",
+    "build:win-xwin": "tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis",
+    "build:win-xwin-remote": "tauri build --config src-tauri/tauri.remote.conf.json --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.10.0"
+  }
+}

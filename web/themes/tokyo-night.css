@@ -1,0 +1,43 @@
+/* Tokyo Night declarative theme for Dreimal WebGUI (Day Light & Night Dark via light-dark()). */
+
+:root[data-theme="tokyo-night"] {
+  --header-bg: light-dark(#3760bf, #16161e);
+  --header-fg: #f0f3ff;
+  --header-muted: light-dark(#cfd9f5, #9aa5ce);
+  --tab-bg: light-dark(#d5d6db, #16161e);
+  --tab-fg: light-dark(#4c5372, #9aa5ce);
+  --tab-active-fg: light-dark(#202642, #c0caf5);
+  --list-bg: light-dark(#e6e7ed, #1a1b26);
+  --list-hover: light-dark(#dcdde5, #24283b);
+  --list-active: light-dark(#d0d3e2, #2e334d);
+  --surface-bg: light-dark(#f4f5f9, #1a1b26);
+  --surface-subtle: light-dark(#e1e2e7, #24283b);
+  --composer-pill-bg: light-dark(#e1e2e7, #24283b);
+  --input-bg: light-dark(#ffffff, #16161e);
+  --input-border: light-dark(#b7bccf, #3b4261);
+  --divider: light-dark(#cdd0de, #292e42);
+  --canvas-bg: light-dark(#e1e2e7, #13141c);
+  --bubble-out: light-dark(#d5e2f7, #243554);
+  --bubble-in: light-dark(#ffffff, #24283b);
+  --bubble-status: light-dark(#d5d6db, #1a1b26);
+  --date-pill-bg: light-dark(rgba(255, 255, 255, 0.92), rgba(36, 40, 59, 0.92));
+  --date-pill-fg: light-dark(#3c4466, #c0caf5);
+  --accent-green: light-dark(#2e58b8, #7aa2f7);
+  --accent-green-dark: light-dark(#244799, #5f89e8);
+  --accent-btn-bg: light-dark(#2e58b8, #7aa2f7);
+  --accent-btn-hover: light-dark(#244799, #93b5fa);
+  --accent-btn-fg: light-dark(#ffffff, #13141c);
+  --link-in: light-dark(#2e58b8, #7dcfff);
+  --link-out: light-dark(#224799, #9ece6a);
+  --text-primary: light-dark(#222842, #d4dcfa);
+  --text-secondary: light-dark(#444c6e, #a9b1d6);
+  --text-muted: light-dark(#525a7a, #949ec4);
+  --footer-in: light-dark(#525a7a, #9aa5ce);
+  --footer-out: light-dark(#354c73, #b5c7e8);
+  --sender-fg: light-dark(#6d3db5, #bb9af7);
+  --error-fg: light-dark(#b82c46, #f7768e);
+  --icon-fg: light-dark(#343b58, #c0caf5);
+  --send-disabled: light-dark(#9ca3ba, #565f89);
+  --scrollbar-thumb: light-dark(rgba(55, 96, 191, 0.28), #565f89);
+  --verify-empty: light-dark(#c2c6d6, #3b4261);
+}

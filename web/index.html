@@ -1,0 +1,749 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="text-scale" content="scale">
+  <meta name="color-scheme" content="light dark">
+  <meta id="theme-color-meta" name="theme-color" content="#424242">
+  <script src="/theme-init.js?v=15"></script>
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Threema Web">
+  <title>Dreimal</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
+  <link rel="stylesheet" href="/tokens.css?v=15">
+  <link rel="stylesheet" href="/app.css?v=32">
+</head>
+<body>
+  <section id="boot-view" class="login-shell" hidden>
+    <div class="login-card">
+      <div class="login-header">
+        <span class="login-brand">Dreimal</span>
+        <span class="login-subtitle">Threema 2.0 WebGUI</span>
+      </div>
+      <div class="boot-body">
+        <progress id="boot-progress" class="boot-progress" aria-label="Verbindung zum Threema-Server wird hergestellt"></progress>
+        <p id="boot-status-text" class="boot-status-text" aria-live="polite">Verbinde mit Threema-Server…</p>
+        <p id="boot-detail-text" class="boot-detail-text">Sitzung bleibt gespeichert — kein erneuter Login nötig.</p>
+        <div class="boot-actions">
+          <button id="boot-retry-btn" type="button" class="login-button">Jetzt erneut versuchen</button>
+          <button id="boot-login-btn" type="button" class="boot-secondary-btn">Mit anderem Token anmelden</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="login-view" class="login-shell" hidden>
+    <div class="login-card">
+      <div class="login-header">
+        <span class="login-brand">Dreimal</span>
+        <span class="login-subtitle">Threema 2.0 WebGUI</span>
+      </div>
+      <form id="login-form" class="login-form" method="post" action="/auth/login">
+        <p class="login-hint">Mit deinem <code>webgui</code>-Token anmelden. Die Sitzung bleibt als sicheres Cookie gespeichert — Keys und Datenbank bleiben ausschließlich auf dem Server.</p>
+        <input id="username-input" name="username" type="text" value="threema-webgui" autocomplete="username" spellcheck="false" autocapitalize="none" autocorrect="off" class="visually-hidden" tabindex="-1" aria-hidden="true">
+        <label for="token-input" class="login-label">WebGUI-Token</label>
+        <input id="token-input" name="password" type="password" class="login-input" autocomplete="current-password" enterkeyhint="done" required placeholder="Token einfügen…">
+        <p id="login-error" class="login-error" role="alert" hidden></p>
+        <button id="login-submit" type="submit" class="login-button">Anmelden</button>
+      </form>
+    </div>
+  </section>
+
+  <div id="app-view" class="app-shell" hidden>
+    <aside class="sidebar" aria-label="Unterhaltungen">
+      <header class="sidebar-header">
+        <button id="archive-back-btn" type="button" class="icon-btn icon-btn-dark archive-back-btn" title="Zurück zu aktiven Chats" aria-label="Zurück zu aktiven Chats" hidden>
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="19" y1="12" x2="5" y2="12"/>
+            <polyline points="12 19 5 12 12 5"/>
+          </svg>
+        </button>
+        <div class="sidebar-title-wrap">
+          <h1 id="header-display-name" class="sidebar-title">Threema</h1>
+          <span id="conn-badge" class="conn-badge conn-connecting" title="Verbindungsstatus">
+            <span class="conn-dot" aria-hidden="true"></span>
+            <span id="conn-label">Verbinde…</span>
+          </span>
+        </div>
+        <div class="sidebar-header-actions">
+          <button id="new-chat-btn" type="button" class="icon-btn icon-btn-dark" title="Neuer Kontakt oder Gruppe" aria-label="Neuer Kontakt oder Gruppe">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="12" y1="5" x2="12" y2="19"/>
+              <line x1="5" y1="12" x2="19" y2="12"/>
+            </svg>
+          </button>
+          <button id="search-toggle" type="button" class="icon-btn icon-btn-dark" title="Suchen" aria-label="Suchen">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="7"/>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+            </svg>
+          </button>
+          <button id="settings-btn" type="button" class="icon-btn icon-btn-dark" title="Design, Schrift & Einstellungen" aria-label="Einstellungen öffnen">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"/>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <div id="search-box" class="search-bar" hidden>
+        <label for="search-input" class="visually-hidden">Chats durchsuchen</label>
+        <input id="search-input" type="search" class="search-input" placeholder="Chats & Kontakte durchsuchen…" autocomplete="off">
+      </div>
+
+      <nav id="sidebar-tab-bar" class="tab-bar" aria-label="Ansichten">
+        <div class="tab-group" role="tablist">
+          <button id="tab-chats" type="button" role="tab" aria-selected="true" class="tab-btn active" title="Chats">
+            <span class="tab-pill">
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor" aria-hidden="true">
+                <path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 9h12v2H6V9zm8 5H6v-2h8v2zm4-6H6V6h12v2z"/>
+              </svg>
+            </span>
+            <span class="tab-label">Chats</span>
+          </button>
+          <button id="tab-contacts" type="button" role="tab" aria-selected="false" class="tab-btn" title="Kontakte (A–Z)">
+            <span class="tab-pill">
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor" aria-hidden="true">
+                <path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/>
+              </svg>
+            </span>
+            <span class="tab-label">Kontakte</span>
+          </button>
+        </div>
+      </nav>
+
+      <div id="chat-list-scroll" class="chat-list-scroll">
+        <div id="chat-list" class="chat-list" role="listbox" aria-label="Chatliste"></div>
+        <div id="archive-footer" class="archive-footer" hidden>
+          <button id="archive-footer-btn" type="button" class="archive-footer-btn">
+            <svg class="archive-footer-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="21 8 21 21 3 21 3 8"/>
+              <rect x="1" y="3" width="22" height="5" rx="1"/>
+              <line x1="10" y1="12" x2="14" y2="12"/>
+            </svg>
+            <span id="archive-footer-label"></span>
+          </button>
+        </div>
+      </div>
+      <div id="search-results" class="search-results" aria-label="Nachrichten-Treffer" hidden></div>
+    </aside>
+
+    <main id="chat-pane" class="chat-pane" aria-label="Aktiver Chat">
+      <header class="chat-header">
+        <button id="back-btn" type="button" class="icon-btn back-btn" title="Zurück zur Chatliste" aria-label="Zurück zur Chatliste">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="19" y1="12" x2="5" y2="12"/>
+            <polyline points="12 19 5 12 12 5"/>
+          </svg>
+        </button>
+        <button id="chat-header-info-btn" type="button" class="chat-header-info-btn" title="Kontakt- oder Gruppeninfos anzeigen" aria-label="Chat-Details anzeigen">
+          <span id="chat-header-avatar" class="avatar avatar-sm"></span>
+          <span class="chat-header-meta">
+            <span class="chat-header-title-row">
+              <span id="chat-header-name" class="chat-header-name"></span>
+              <span id="chat-header-id" class="chat-header-id"></span>
+            </span>
+            <span class="chat-header-sub-row">
+              <span id="chat-header-dots" class="verify-dots" aria-label="Verifizierungsstufe"></span>
+              <span id="chat-header-typing" class="chat-header-typing" hidden>schreibt…</span>
+            </span>
+          </span>
+          <svg class="chat-header-chevron" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="9 18 15 12 9 6"/>
+          </svg>
+        </button>
+        <button id="chat-manage-btn" type="button" class="icon-btn chat-manage-btn" title="Kontakt oder Gruppe verwalten" aria-label="Kontakt oder Gruppe verwalten">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="5" r="1.5"/>
+            <circle cx="12" cy="12" r="1.5"/>
+            <circle cx="12" cy="19" r="1.5"/>
+          </svg>
+        </button>
+      </header>
+
+      <div id="messages-wrap" class="messages-wrap">
+        <div id="messages-scroll" class="messages-scroll" role="log" aria-live="polite"></div>
+        <button id="scroll-bottom-btn" type="button" class="scroll-bottom-btn" hidden>↓ Neue Nachrichten</button>
+        <div id="drop-overlay" class="drop-overlay" hidden>Bild oder Datei hier ablegen…</div>
+      </div>
+
+      <div id="attachment-bar" class="attachment-bar" hidden>
+        <img id="attachment-thumb" class="attachment-thumb" alt="Vorschau" hidden>
+        <div class="attachment-meta">
+          <div id="attachment-name" class="attachment-name"></div>
+          <div id="attachment-info" class="attachment-info"></div>
+          <div id="attachment-list" class="attachment-list" hidden></div>
+          <label id="attachment-send-as-file-wrap" class="attachment-as-file-label" hidden>
+            <input id="attachment-send-as-file" type="checkbox">
+            <span>Als Datei senden (unkomprimiert)</span>
+          </label>
+        </div>
+        <button id="attachment-clear" type="button" class="icon-btn" title="Anhang entfernen (Esc)" aria-label="Anhang entfernen">✕</button>
+      </div>
+
+      <div id="voice-record-bar" class="voice-record-bar" role="status" aria-live="polite" hidden>
+        <div class="dictation-bar-left">
+          <span class="voice-record-dot" aria-hidden="true"></span>
+          <span class="voice-record-label">Sprachnachricht</span>
+          <span id="voice-record-timer" class="voice-record-timer">0:00</span>
+        </div>
+        <div class="voice-record-actions">
+          <button id="voice-record-cancel" type="button" class="text-btn dictation-cancel-btn" title="Aufnahme abbrechen (Esc)">Abbrechen</button>
+          <button id="voice-record-send" type="button" class="text-btn voice-record-send-btn" title="Sprachnachricht senden">Senden</button>
+        </div>
+      </div>
+
+      <div id="dictation-bar" class="dictation-bar" role="status" aria-live="polite" hidden>
+        <div class="dictation-bar-left">
+          <span class="dictation-dot" aria-hidden="true"></span>
+          <span id="dictation-status-text" class="dictation-status-text">Verbinde…</span>
+          <div id="dictation-meter" class="dictation-meter" aria-hidden="true">
+            <span class="dictation-meter-bar"></span>
+            <span class="dictation-meter-bar"></span>
+            <span class="dictation-meter-bar"></span>
+            <span class="dictation-meter-bar"></span>
+            <span class="dictation-meter-bar"></span>
+          </div>
+        </div>
+        <button id="dictation-cancel-btn" type="button" class="text-btn dictation-cancel-btn" title="Diktat abbrechen (Esc)">Abbrechen</button>
+      </div>
+
+      <div id="dictation-error" class="dictation-error" role="alert" hidden>
+        <span id="dictation-error-text" class="dictation-error-text"></span>
+        <button id="dictation-error-close" type="button" class="icon-btn" aria-label="Fehlermeldung schließen" title="Schließen">✕</button>
+      </div>
+
+      <div id="link-preview-bar" class="link-preview-bar" hidden>
+        <div class="link-preview-accent" aria-hidden="true"></div>
+        <div class="link-preview-meta">
+          <div id="link-preview-title" class="link-preview-title"></div>
+          <div id="link-preview-desc" class="link-preview-desc" hidden></div>
+        </div>
+        <div class="link-preview-actions">
+          <button id="link-preview-insert" type="button" class="text-btn link-preview-insert-btn" title="In Textfeld übernehmen zum Bearbeiten" aria-label="Link-Vorschau zum Bearbeiten ins Textfeld übernehmen" hidden>Bearbeiten</button>
+          <button id="link-preview-clear" type="button" class="icon-btn" title="Link-Vorschau entfernen (Esc)" aria-label="Link-Vorschau entfernen">✕</button>
+        </div>
+      </div>
+
+      <div id="chat-readonly-banner" class="chat-readonly-banner" role="status" hidden></div>
+
+      <div id="composer-action-bar" class="composer-action-bar" data-mode="idle" hidden>
+        <div class="composer-action-accent" aria-hidden="true"></div>
+        <div class="composer-action-meta">
+          <div id="composer-action-title" class="composer-action-title"></div>
+          <div id="composer-action-preview" class="composer-action-preview"></div>
+        </div>
+        <button id="composer-action-cancel" type="button" class="icon-btn" title="Abbrechen (Esc)" aria-label="Aktion abbrechen">✕</button>
+      </div>
+
+      <div class="composer-wrap">
+        <div id="emoji-popover" class="emoji-popover" role="listbox" aria-label="Emoji-Vorschläge" hidden></div>
+        <div id="mention-popover" class="emoji-popover" role="listbox" aria-label="Erwähnungen" hidden></div>
+        <form id="composer-form" class="composer">
+          <div class="composer-pill">
+            <input id="file-input" type="file" multiple hidden>
+            <button id="attach-btn" type="button" class="icon-btn attach-btn" title="Bild oder Datei anhängen" aria-label="Bild oder Datei anhängen">
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+              </svg>
+            </button>
+            <button id="poll-btn" type="button" class="icon-btn composer-tool-btn" title="Umfrage erstellen" aria-label="Umfrage erstellen">
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="18" y1="20" x2="18" y2="10"/>
+                <line x1="12" y1="20" x2="12" y2="4"/>
+                <line x1="6" y1="20" x2="6" y2="14"/>
+              </svg>
+            </button>
+            <button id="emoji-picker-btn" type="button" class="icon-btn composer-tool-btn" title="Emoji auswählen" aria-label="Emoji auswählen">
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10"/>
+                <path d="M8 14s1.5 2 4 2 4-2 4-2"/>
+                <line x1="9" y1="9" x2="9.01" y2="9"/>
+                <line x1="15" y1="9" x2="15.01" y2="9"/>
+              </svg>
+            </button>
+            <label for="composer-input" class="visually-hidden">Nachricht schreiben</label>
+            <div class="composer-input-wrap">
+              <textarea id="composer-input" class="composer-input" rows="1" enterkeyhint="enter" placeholder="Nachricht schreiben, :emoji: tippen oder Bild einfügen (Strg+V)…"></textarea>
+              <div id="composer-word-ghost" class="composer-word-ghost" aria-hidden="true" hidden><span id="composer-word-ghost-inner" class="composer-word-ghost-inner"><span id="composer-word-ghost-prefix" class="composer-word-ghost-prefix"></span><span id="composer-word-ghost-suffix" class="composer-word-ghost-suffix"></span><span id="composer-word-ghost-badge" class="composer-word-ghost-badge" hidden></span></span></div>
+            </div>
+            <button id="voice-record-btn" type="button" class="icon-btn composer-tool-btn" aria-pressed="false" aria-label="Sprachnachricht aufnehmen" title="Sprachnachricht aufnehmen" hidden>
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9"/>
+                <circle cx="12" cy="12" r="3.5" fill="currentColor"/>
+              </svg>
+            </button>
+            <button id="dictate-btn" type="button" class="icon-btn dictate-btn" aria-pressed="false" aria-label="Diktieren" title="Spracheingabe starten" hidden>
+              <svg class="dictate-icon-mic" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="9" y="2" width="6" height="12" rx="3"/>
+                <path d="M5 10a7 7 0 0 0 14 0"/>
+                <line x1="12" y1="19" x2="12" y2="22"/>
+                <line x1="8" y1="22" x2="16" y2="22"/>
+              </svg>
+              <svg class="dictate-icon-stop" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+                <rect x="6" y="6" width="12" height="12" rx="2.5"/>
+              </svg>
+            </button>
+          </div>
+          <button id="send-btn" type="submit" class="send-btn" title="Senden (Enter)" aria-label="Senden" disabled>
+            <svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor" aria-hidden="true">
+              <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/>
+            </svg>
+          </button>
+        </form>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="settings-dialog" class="settings-dialog" closedby="any" aria-labelledby="settings-title" data-settings-viewport="desktop" data-settings-depth="detail" data-settings-category="appearance" data-appearance-tab="themes" data-account-dirty="false" data-discard-open="false">
+    <div class="settings-header">
+      <div class="settings-header-start">
+        <button id="settings-back" type="button" class="icon-btn settings-back-btn" aria-label="Zurück zur Übersicht" title="Zurück" hidden>←</button>
+        <h2 id="settings-title" class="settings-title">Einstellungen</h2>
+      </div>
+      <button id="settings-close" type="button" class="icon-btn" aria-label="Schließen" title="Schließen">✕</button>
+    </div>
+
+    <div id="settings-discard-bar" class="settings-discard-bar" role="alert" hidden>
+      <span id="settings-discard-msg" class="settings-discard-msg">Ungespeicherte Änderungen im Konto-Bereich verwerfen?</span>
+      <div class="settings-discard-actions">
+        <button id="settings-discard-confirm" type="button" class="action-btn action-btn-danger" aria-describedby="settings-discard-msg">Verwerfen</button>
+        <button id="settings-discard-cancel" type="button" class="action-btn">Weiter bearbeiten</button>
+      </div>
+    </div>
+
+    <div class="settings-shell">
+      <nav id="settings-nav" class="settings-nav" aria-label="Einstellungskategorien">
+        <div class="settings-nav-list">
+          <button type="button" class="settings-nav-item" data-settings-nav="appearance" aria-current="page">
+            <span class="settings-nav-copy">
+              <span class="settings-nav-label">Darstellung</span>
+              <span id="settings-sub-appearance" class="settings-nav-sub">System · Threema</span>
+            </span>
+            <span class="settings-nav-chevron" aria-hidden="true">›</span>
+          </button>
+          <button type="button" class="settings-nav-item" data-settings-nav="input">
+            <span class="settings-nav-copy">
+              <span class="settings-nav-label">Eingabe &amp; Diktat</span>
+              <span id="settings-sub-input" class="settings-nav-sub">Diktat · Vorschläge</span>
+            </span>
+            <span class="settings-nav-chevron" aria-hidden="true">›</span>
+          </button>
+          <button type="button" class="settings-nav-item" data-settings-nav="account">
+            <span class="settings-nav-copy">
+              <span class="settings-nav-label">
+                <span>Konto &amp; Privatsphäre</span>
+                <span id="settings-account-dirty-dot" class="settings-dirty-dot" hidden title="Ungespeicherte Änderungen"></span>
+              </span>
+              <span id="settings-sub-account" class="settings-nav-sub">Threema-ID &amp; Datenschutz</span>
+            </span>
+            <span class="settings-nav-chevron" aria-hidden="true">›</span>
+          </button>
+          <button type="button" class="settings-nav-item" data-settings-nav="app">
+            <span class="settings-nav-copy">
+              <span class="settings-nav-label">App &amp; Gerät</span>
+              <span id="settings-sub-app" class="settings-nav-sub">Benachrichtigungen &amp; Sitzung</span>
+            </span>
+            <span class="settings-nav-chevron" aria-hidden="true">›</span>
+          </button>
+        </div>
+        <div class="settings-nav-footer">
+          <button id="settings-nav-logout" type="button" class="action-btn action-btn-danger settings-nav-logout">Abmelden</button>
+        </div>
+      </nav>
+
+      <div id="settings-detail" class="settings-detail">
+        <!-- Pane 1: Darstellung (instant-apply) -->
+        <div id="settings-pane-appearance" class="settings-pane" data-settings-pane="appearance">
+          <section class="settings-section" aria-labelledby="settings-mode-heading">
+            <div class="settings-section-head">
+              <h3 id="settings-mode-heading" class="settings-heading">Modus</h3>
+              <span id="settings-sync-badge" class="settings-hint">Geräteübergreifend synchron</span>
+            </div>
+            <div id="scheme-segmented" class="segmented" role="radiogroup" aria-label="Farbmodus">
+              <button type="button" class="seg-btn" data-scheme="system" role="radio" aria-checked="true">
+                <span id="scheme-system-label">System</span>
+              </button>
+              <button type="button" class="seg-btn" data-scheme="light" role="radio" aria-checked="false">Hell</button>
+              <button type="button" class="seg-btn" data-scheme="dark" role="radio" aria-checked="false">Dunkel</button>
+            </div>
+          </section>
+
+          <section class="settings-section" aria-labelledby="settings-scale-heading">
+            <div class="settings-section-head">
+              <h3 id="settings-scale-heading" class="settings-heading">Schriftgröße</h3>
+              <span class="settings-hint">Nur dieses Gerät (folgt OS-Skalierung)</span>
+            </div>
+            <div id="scale-segmented" class="segmented" role="radiogroup" aria-label="Schriftgröße">
+              <button type="button" class="seg-btn" data-scale="compact" role="radio" aria-checked="false">Kompakt</button>
+              <button type="button" class="seg-btn" data-scale="normal" role="radio" aria-checked="true">Standard</button>
+              <button type="button" class="seg-btn" data-scale="large" role="radio" aria-checked="false">Groß</button>
+              <button type="button" class="seg-btn" data-scale="xlarge" role="radio" aria-checked="false">Sehr groß</button>
+            </div>
+          </section>
+
+          <section class="settings-section" aria-labelledby="settings-appearance-tabs-heading">
+            <div class="settings-section-head">
+              <h3 id="settings-appearance-tabs-heading" class="settings-heading">Design &amp; Typografie</h3>
+              <span class="settings-hint">Synchron zwischen Handy &amp; PC</span>
+            </div>
+            <div id="appearance-tabs" class="settings-tablist" role="tablist" aria-label="Theme oder Schriftart">
+              <button id="appearance-tab-themes" type="button" class="settings-tab-btn" role="tab" aria-selected="true" data-appearance-tab="themes">
+                Themes <span id="appearance-themes-count" class="settings-tab-count"></span>
+              </button>
+              <button id="appearance-tab-fonts" type="button" class="settings-tab-btn" role="tab" aria-selected="false" data-appearance-tab="fonts">
+                Schriftarten <span id="appearance-fonts-count" class="settings-tab-count"></span>
+              </button>
+            </div>
+
+            <div id="appearance-panel-themes" class="settings-tabpanel" role="tabpanel" aria-labelledby="appearance-tab-themes">
+              <div id="theme-grid" class="theme-grid" role="radiogroup" aria-label="Theme wählen"></div>
+            </div>
+
+            <div id="appearance-panel-fonts" class="settings-tabpanel" role="tabpanel" aria-labelledby="appearance-tab-fonts" hidden>
+              <p class="settings-hint settings-tabpanel-hint">Lokal gehostet · x-Höhe normiert</p>
+              <div id="font-grid" class="font-grid" role="radiogroup" aria-label="Schriftart wählen"></div>
+            </div>
+          </section>
+        </div>
+
+        <!-- Pane 2: Eingabe & Diktat (instant-apply) -->
+        <div id="settings-pane-input" class="settings-pane" data-settings-pane="input" hidden>
+          <section class="settings-section" aria-labelledby="settings-dictation-heading">
+            <div class="settings-section-head">
+              <h3 id="settings-dictation-heading" class="settings-heading">Spracherkennung (Diktat)</h3>
+              <span id="dictation-settings-badge" class="settings-hint">Wird geprüft…</span>
+            </div>
+            <div id="dictation-provider-row" class="stt-select-row" hidden>
+              <label for="dictation-provider-select" class="stt-field-label">Aktiver Anbieter</label>
+              <select id="dictation-provider-select" class="stt-select" aria-label="STT-Anbieter"></select>
+            </div>
+            <div id="dictation-subcontrols" class="settings-subcontrols" hidden>
+              <div id="dictation-lang-segmented" class="segmented" role="radiogroup" aria-label="Diktat-Sprache">
+                <button type="button" class="seg-btn" data-dictation-lang="auto" role="radio" aria-checked="true">Auto</button>
+                <button type="button" class="seg-btn" data-dictation-lang="de" role="radio" aria-checked="false">Deutsch</button>
+                <button type="button" class="seg-btn" data-dictation-lang="en" role="radio" aria-checked="false">English</button>
+              </div>
+              <div id="dictation-cleanup-segmented" class="segmented" role="radiogroup" aria-label="Füllwort-Glättung">
+                <button type="button" class="seg-btn" data-dictation-cleanup="clean" role="radio" aria-checked="true">Bereinigt (ohne Ähm)</button>
+                <button type="button" class="seg-btn" data-dictation-cleanup="verbatim" role="radio" aria-checked="false">Wörtlich</button>
+              </div>
+            </div>
+            <details id="dictation-manage-details" class="stt-manage-details" hidden>
+              <summary class="stt-manage-summary">Anbieter einrichten &amp; verwalten</summary>
+              <p class="settings-hint stt-manage-hint">API-Keys werden write-only mit Rechten 0600 auf dem Server gespeichert — nie im Browser.</p>
+              <div id="dictation-catalog-list" class="stt-catalog-list"></div>
+              <form id="dictation-provider-form" class="stt-provider-form" hidden>
+                <div class="stt-form-head">
+                  <strong id="stt-form-title">Anbieter einrichten</strong>
+                  <span id="stt-form-hint" class="settings-hint"></span>
+                </div>
+                <label class="stt-input-group">
+                  <span class="stt-field-label">API-Key</span>
+                  <input id="stt-form-apikey" type="password" class="stt-input" autocomplete="off" spellcheck="false" placeholder="API-Key eingeben (bleibt leer = bestehenden behalten)">
+                </label>
+                <label class="stt-input-group">
+                  <span class="stt-field-label">Modell</span>
+                  <input id="stt-form-model" type="text" class="stt-input" autocomplete="off" spellcheck="false">
+                </label>
+                <label id="stt-form-baseurl-group" class="stt-input-group">
+                  <span class="stt-field-label">Base-URL</span>
+                  <input id="stt-form-baseurl" type="url" class="stt-input" autocomplete="off" spellcheck="false" placeholder="https://… oder http://127.0.0.1:8000/v1">
+                </label>
+                <p id="stt-form-feedback" class="stt-form-feedback" role="status" hidden></p>
+                <div class="stt-form-actions">
+                  <button id="stt-form-save" type="submit" class="action-btn">Speichern</button>
+                  <button id="stt-form-remove" type="button" class="action-btn action-btn-danger" hidden>Entfernen</button>
+                  <button id="stt-form-cancel" type="button" class="action-btn">Abbrechen</button>
+                </div>
+              </form>
+            </details>
+          </section>
+
+          <section class="settings-section" aria-labelledby="settings-link-preview-heading">
+            <div class="settings-section-head">
+              <h3 id="settings-link-preview-heading" class="settings-heading">Link-Vorschau</h3>
+              <span class="settings-hint">Titel &amp; Kurztext beim Einfügen von Links</span>
+            </div>
+            <div id="link-preview-segmented" class="segmented" role="radiogroup" aria-label="Automatische Link-Vorschau">
+              <button type="button" class="seg-btn" data-link-preview="on" role="radio" aria-checked="true">Ein</button>
+              <button type="button" class="seg-btn" data-link-preview="off" role="radio" aria-checked="false">Aus</button>
+            </div>
+          </section>
+
+          <section class="settings-section" aria-labelledby="settings-clean-links-heading">
+            <div class="settings-section-head">
+              <h3 id="settings-clean-links-heading" class="settings-heading">Links bereinigen</h3>
+              <span class="settings-hint">Tracking-Parameter (Amazon, YouTube, UTM u. a.) beim Einfügen entfernen</span>
+            </div>
+            <div id="clean-links-segmented" class="segmented" role="radiogroup" aria-label="Links beim Einfügen bereinigen">
+              <button type="button" class="seg-btn" data-clean-links="on" role="radio" aria-checked="true">Ein</button>
+              <button type="button" class="seg-btn" data-clean-links="off" role="radio" aria-checked="false">Aus</button>
+            </div>
+          </section>
+
+          <section class="settings-section" aria-labelledby="settings-word-predict-heading">
+            <div class="settings-section-head">
+              <h3 id="settings-word-predict-heading" class="settings-heading">Textvervollständigung</h3>
+              <span id="word-predict-status-hint" class="settings-hint">Lokale Vorschläge beim Tippen (DE+EN, Tab / → / Strg+→)</span>
+            </div>
+            <div id="word-predict-segmented" class="segmented" role="radiogroup" aria-label="Textvervollständigung beim Tippen">
+              <button type="button" class="seg-btn" data-word-predict="on" role="radio" aria-checked="true">Ein</button>
+              <button type="button" class="seg-btn" data-word-predict="off" role="radio" aria-checked="false">Aus</button>
+            </div>
+            <div id="word-predict-sensitivity-segmented" class="segmented" role="radiogroup" aria-label="Vorschlags-Häufigkeit">
+              <button type="button" class="seg-btn" data-word-predict-sensitivity="conservative" role="radio" aria-checked="false">Sparsam</button>
+              <button type="button" class="seg-btn" data-word-predict-sensitivity="balanced" role="radio" aria-checked="true">Normal</button>
+              <button type="button" class="seg-btn" data-word-predict-sensitivity="active" role="radio" aria-checked="false">Aktiv</button>
+            </div>
+            <div id="word-predict-kpi-row" class="settings-kpi-row">
+              <span id="word-predict-kpi" class="settings-hint">Noch keine Vorschläge erfasst</span>
+              <button id="word-predict-kpi-reset" type="button" class="settings-link-btn">Zurücksetzen</button>
+            </div>
+          </section>
+        </div>
+
+        <!-- Pane 3: Konto & Privatsphäre (sole explicit-save pane) -->
+        <div id="settings-pane-account" class="settings-pane" data-settings-pane="account" hidden>
+          <p id="threema-account-unavailable" class="settings-hint" hidden>Konto-Einstellungen sind für diese Verbindung nicht verfügbar.</p>
+          <section id="threema-account-settings" class="settings-section" aria-labelledby="settings-account-heading" hidden>
+            <div class="settings-section-head">
+              <h3 id="settings-account-heading" class="settings-heading">Threema-Konto &amp; Privatsphäre</h3>
+              <span id="threema-account-id-badge" class="settings-hint"></span>
+            </div>
+            <div class="account-settings-grid">
+              <label class="poll-field-label" for="threema-nickname-input">Öffentlicher Spitzname</label>
+              <input id="threema-nickname-input" type="text" class="forward-search-input" maxlength="64" placeholder="Spitzname">
+              <label class="poll-field-label" for="threema-device-input">Gerätename (Multi-Device)</label>
+              <input id="threema-device-input" type="text" class="forward-search-input" maxlength="64" placeholder="Gerätename">
+              <label class="poll-checkbox-row">
+                <input id="threema-read-receipts" type="checkbox">
+                <span>Lesebestätigungen senden</span>
+              </label>
+              <label class="poll-checkbox-row">
+                <input id="threema-typing-indicator" type="checkbox">
+                <span>„Schreibt…“-Status senden</span>
+              </label>
+              <label class="poll-checkbox-row">
+                <input id="threema-block-unknown" type="checkbox">
+                <span>Unbekannte Kontakte blockieren</span>
+              </label>
+              <div class="poll-field-label">Blockierte Threema-IDs</div>
+              <div id="threema-blocked-list" class="attachment-list"></div>
+              <div class="settings-account-save-row">
+                <span id="threema-account-dirty-hint" class="settings-hint" hidden>Ungespeicherte Änderungen</span>
+                <button id="threema-account-save-btn" type="button" class="action-btn action-btn-primary">Threema-Einstellungen speichern</button>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- Pane 4: App & Gerät (instant-apply) -->
+        <div id="settings-pane-app" class="settings-pane" data-settings-pane="app" hidden>
+          <section id="settings-web-notif-section" class="settings-section" aria-labelledby="settings-web-notif-heading">
+            <div class="settings-section-head">
+              <h3 id="settings-web-notif-heading" class="settings-heading">Browser-Benachrichtigungen</h3>
+              <span id="web-notif-hint" class="settings-hint">Desktop-/PWA-Meldung bei neuen Nachrichten</span>
+            </div>
+            <div id="web-notif-segmented" class="segmented" role="radiogroup" aria-label="Browser-Benachrichtigungen">
+              <button type="button" class="seg-btn" data-web-notif="off" role="radio" aria-checked="true">Aus</button>
+              <button type="button" class="seg-btn" data-web-notif="on" role="radio" aria-checked="false">Ein</button>
+            </div>
+          </section>
+
+          <section class="settings-section settings-actions-row">
+            <button id="install-btn" type="button" class="action-btn" hidden>Als App installieren</button>
+            <button id="logout-btn" type="button" class="action-btn action-btn-danger">Abmelden</button>
+          </section>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="chat-info-dialog" class="info-dialog" closedby="any" aria-labelledby="chat-info-title">
+    <div class="info-dialog-header">
+      <h2 id="chat-info-title" class="settings-title">Details</h2>
+      <button id="chat-info-close" type="button" class="icon-btn" aria-label="Schließen" title="Schließen" autofocus>✕</button>
+    </div>
+    <div id="chat-info-body" class="info-dialog-body"></div>
+  </dialog>
+
+  <dialog id="media-dialog" class="media-dialog" closedby="any" aria-labelledby="media-dialog-title">
+    <div class="media-dialog-bar">
+      <span id="media-dialog-title" class="media-dialog-title"></span>
+      <button id="media-dialog-close" type="button" class="icon-btn icon-btn-dark" aria-label="Schließen">✕</button>
+    </div>
+    <img id="media-dialog-img" class="media-dialog-img" alt="">
+  </dialog>
+
+  <!-- Zero-size fixed anchor placeholder for point-anchored popovers (modern-web-guidance: menu) -->
+  <div id="msg-menu-anchor" class="popover-point-anchor" aria-hidden="true"></div>
+
+  <!-- Message context & quick-reaction popover -->
+  <div id="msg-context-popover" class="msg-context-popover" popover="auto" aria-label="Nachrichtenaktionen">
+    <div id="msg-context-reactions" class="msg-context-reactions" role="group" aria-label="Schnellreaktionen"></div>
+    <div id="msg-context-items" class="msg-context-items" focusgroup="menu nomemory" aria-label="Nachrichtenmenü"></div>
+  </div>
+
+  <!-- Full searchable emoji picker popover (shared by reactions & composer) -->
+  <div id="emoji-picker-popover" class="emoji-picker-popover" popover="auto" aria-label="Emoji auswählen">
+    <div class="emoji-picker-head">
+      <label for="emoji-picker-search" class="visually-hidden">Emoji suchen</label>
+      <input id="emoji-picker-search" type="search" class="emoji-picker-search" placeholder="Emoji suchen (z. B. fire, heart, smile)…" autocomplete="off">
+    </div>
+    <div id="emoji-picker-tabs" class="emoji-picker-tabs" role="group" aria-label="Emoji-Kategorien"></div>
+    <div id="emoji-picker-grid" class="emoji-picker-grid"></div>
+  </div>
+
+  <!-- Message delete confirmation dialog -->
+  <dialog id="msg-delete-dialog" class="action-dialog" closedby="any" aria-labelledby="msg-delete-title">
+    <div class="settings-header">
+      <h2 id="msg-delete-title" class="settings-title">Nachricht löschen</h2>
+      <button id="msg-delete-close" type="button" class="icon-btn" aria-label="Schließen" title="Schließen">✕</button>
+    </div>
+    <div class="action-dialog-body">
+      <p id="msg-delete-desc" class="action-dialog-desc"></p>
+      <div class="action-dialog-stack">
+        <button id="msg-delete-everyone-btn" type="button" class="action-btn action-btn-danger">Für alle löschen</button>
+        <button id="msg-delete-local-btn" type="button" class="action-btn">Nur auf diesem Gerät entfernen</button>
+        <button id="msg-delete-cancel-btn" type="button" class="action-btn action-btn-subtle">Abbrechen</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Message forward dialog -->
+  <dialog id="msg-forward-dialog" class="action-dialog" closedby="any" aria-labelledby="msg-forward-title">
+    <div class="settings-header">
+      <h2 id="msg-forward-title" class="settings-title">Nachricht weiterleiten</h2>
+      <button id="msg-forward-close" type="button" class="icon-btn" aria-label="Schließen" title="Schließen">✕</button>
+    </div>
+    <div class="action-dialog-body">
+      <label for="msg-forward-search" class="visually-hidden">Empfänger suchen</label>
+      <input id="msg-forward-search" type="search" class="forward-search-input" placeholder="Chat oder Gruppe suchen…" autocomplete="off">
+      <div id="msg-forward-list" class="forward-list"></div>
+      <div class="action-dialog-footer">
+        <button id="msg-forward-cancel" type="button" class="action-btn action-btn-subtle">Abbrechen</button>
+        <button id="msg-forward-submit" type="button" class="action-btn action-btn-primary" disabled>Weiterleiten</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Message info dialog (timestamps, reactions breakdown, edit history) -->
+  <dialog id="msg-info-dialog" class="action-dialog" closedby="any" aria-labelledby="msg-info-title">
+    <div class="settings-header">
+      <h2 id="msg-info-title" class="settings-title">Nachrichten-Info</h2>
+      <button id="msg-info-close" type="button" class="icon-btn" aria-label="Schließen" title="Schließen">✕</button>
+    </div>
+    <div id="msg-info-body" class="action-dialog-body msg-info-body"></div>
+  </dialog>
+
+  <!-- Poll creator dialog -->
+  <dialog id="poll-create-dialog" class="action-dialog" closedby="any" aria-labelledby="poll-create-title">
+    <div class="settings-header">
+      <h2 id="poll-create-title" class="settings-title">Neue Umfrage</h2>
+      <button id="poll-create-close" type="button" class="icon-btn" aria-label="Schließen" title="Schließen">✕</button>
+    </div>
+    <form id="poll-create-form" class="action-dialog-body">
+      <label class="poll-field-label" for="poll-question-input">Frage / Thema</label>
+      <input id="poll-question-input" type="text" class="forward-search-input" maxlength="500" required placeholder="Worüber wollt ihr abstimmen?">
+      <div class="poll-field-label">Antwortoptionen</div>
+      <div id="poll-choices-inputs" class="poll-choices-inputs"></div>
+      <button id="poll-add-choice-btn" type="button" class="action-btn action-btn-subtle">+ Option hinzufügen</button>
+      <label class="poll-checkbox-row">
+        <input id="poll-multi-checkbox" type="checkbox">
+        <span>Mehrfachauswahl erlauben</span>
+      </label>
+      <label class="poll-checkbox-row">
+        <input id="poll-onclose-checkbox" type="checkbox">
+        <span>Ergebnisse erst nach Abschluss anzeigen</span>
+      </label>
+      <div class="action-dialog-footer">
+        <button id="poll-create-cancel" type="button" class="action-btn action-btn-subtle">Abbrechen</button>
+        <button id="poll-create-submit" type="submit" class="action-btn action-btn-primary">Umfrage senden</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Sidebar chat context menu popover -->
+  <div id="chat-context-popover" class="msg-context-popover" popover="auto" aria-label="Chat-Aktionen">
+    <div id="chat-context-items" class="msg-context-items" focusgroup="menu nomemory" aria-label="Chat-Menü"></div>
+  </div>
+
+  <!-- Confirmation dialog for clearing / deleting chats -->
+  <dialog id="chat-confirm-dialog" class="action-dialog" closedby="any" aria-labelledby="chat-confirm-title">
+    <div class="settings-header">
+      <h2 id="chat-confirm-title" class="settings-title">Bestätigen</h2>
+      <button id="chat-confirm-close" type="button" class="icon-btn" aria-label="Schließen" title="Schließen">✕</button>
+    </div>
+    <div class="action-dialog-body">
+      <p id="chat-confirm-desc" class="action-dialog-desc"></p>
+      <div class="action-dialog-footer">
+        <button id="chat-confirm-cancel" type="button" class="action-btn action-btn-subtle">Abbrechen</button>
+        <button id="chat-confirm-ok" type="button" class="action-btn action-btn-danger">Ausführen</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- New Contact / New Group dialog -->
+  <dialog id="new-chat-dialog" class="action-dialog" closedby="any" aria-labelledby="new-chat-title">
+    <div class="settings-header">
+      <h2 id="new-chat-title" class="settings-title">Neu</h2>
+      <button id="new-chat-close" type="button" class="icon-btn" aria-label="Schließen" title="Schließen">✕</button>
+    </div>
+    <div class="action-dialog-body">
+      <div class="manage-tabs" role="tablist">
+        <button id="new-tab-contact" type="button" role="tab" aria-selected="true" class="manage-tab-btn is-active">Neuer Kontakt</button>
+        <button id="new-tab-group" type="button" role="tab" aria-selected="false" class="manage-tab-btn">Neue Gruppe</button>
+      </div>
+      <div id="new-contact-pane">
+        <form id="new-contact-form" class="manage-form">
+          <label class="poll-field-label" for="new-contact-id">Threema-ID (8 Zeichen)</label>
+          <div class="poll-input-row">
+            <input id="new-contact-id" type="text" class="forward-search-input" maxlength="8" required placeholder="z. B. JSUF7EHX" autocomplete="off">
+            <button id="new-contact-lookup-btn" type="button" class="action-btn">Prüfen</button>
+          </div>
+          <div id="new-contact-status" class="settings-hint" role="status" aria-live="polite"></div>
+          <label class="poll-field-label" for="new-contact-first">Vorname (optional)</label>
+          <input id="new-contact-first" type="text" class="forward-search-input" maxlength="80" placeholder="Vorname">
+          <label class="poll-field-label" for="new-contact-last">Nachname (optional)</label>
+          <input id="new-contact-last" type="text" class="forward-search-input" maxlength="80" placeholder="Nachname">
+          <button id="new-contact-submit" type="submit" class="action-btn action-btn-primary">Kontakt hinzufügen</button>
+        </form>
+      </div>
+      <div id="new-group-pane" hidden>
+        <form id="new-group-form" class="manage-form">
+          <label class="poll-field-label" for="new-group-name">Gruppenname</label>
+          <input id="new-group-name" type="text" class="forward-search-input" maxlength="100" required placeholder="Name der Gruppe">
+          <label class="poll-field-label" for="new-group-member-search">Mitglieder auswählen</label>
+          <input id="new-group-member-search" type="search" class="forward-search-input" placeholder="Kontakte filtern…" autocomplete="off">
+          <div id="new-group-members-list" class="forward-list"></div>
+          <button id="new-group-submit" type="submit" class="action-btn action-btn-primary">Gruppe erstellen</button>
+        </form>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Manage Active Contact / Group dialog -->
+  <dialog id="manage-chat-dialog" class="action-dialog" closedby="any" aria-labelledby="manage-chat-title">
+    <div class="settings-header">
+      <h2 id="manage-chat-title" class="settings-title">Verwalten</h2>
+      <button id="manage-chat-close" type="button" class="icon-btn" aria-label="Schließen" title="Schließen">✕</button>
+    </div>
+    <div id="manage-chat-body" class="action-dialog-body"></div>
+  </dialog>
+
+  <div id="app-toast" class="app-toast" hidden>
+    <span id="app-toast-text" class="app-toast-text" role="status" aria-live="polite"></span>
+    <button id="app-toast-action" type="button" class="app-toast-action" hidden></button>
+  </div>
+
+  <script type="module" src="/app.js?v=36"></script>
+</body>
+</html>

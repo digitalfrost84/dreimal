@@ -1,0 +1,35 @@
+{
+  "name": "dreimal",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "Unofficial self-hosted Threema 2.0 Multi-Device daemon, WebGUI/PWA, Windows Desktop client, and OpenClaw channel bridge",
+  "license": "SEE LICENSE IN LICENSE",
+  "homepage": "https://github.com/digitalfrost84/dreimal",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/digitalfrost84/dreimal.git"
+  },
+  "bugs": {
+    "url": "https://github.com/digitalfrost84/dreimal/issues"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
+    "init": "node src/init.ts",
+    "start": "node src/cli.ts"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "dependencies": {
+    "@twemoji/svg": "^15.0.0",
+    "undici": "^7.16.0",
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/ws": "^8.18.1",
+    "typescript": "^5.9.3"
+  }
+}

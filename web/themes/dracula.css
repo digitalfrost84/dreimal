@@ -1,0 +1,43 @@
+/* Dracula declarative theme for Dreimal WebGUI (Alucard Light & Dracula Dark via light-dark()). */
+
+:root[data-theme="dracula"] {
+  --header-bg: light-dark(#282a36, #1e1f29);
+  --header-fg: #f8f8f2;
+  --header-muted: light-dark(#c3c7e0, #a6b2d8);
+  --tab-bg: light-dark(#efefea, #21222c);
+  --tab-fg: light-dark(#4d5880, #a6b2d8);
+  --tab-active-fg: light-dark(#282a36, #f8f8f2);
+  --list-bg: light-dark(#f8f8f2, #282a36);
+  --list-hover: light-dark(#efefe8, #313444);
+  --list-active: light-dark(#e6e4f2, #3c3f54);
+  --surface-bg: light-dark(#ffffff, #282a36);
+  --surface-subtle: light-dark(#f0efe9, #343746);
+  --composer-pill-bg: light-dark(#ecebe4, #343746);
+  --input-bg: light-dark(#ffffff, #1e1f29);
+  --input-border: light-dark(#c8cae0, #4e526b);
+  --divider: light-dark(#dcdce2, #3b3e52);
+  --canvas-bg: light-dark(#f0efe9, #1e1f29);
+  --bubble-out: light-dark(#eae2fa, #3e315c);
+  --bubble-in: light-dark(#ffffff, #282a36);
+  --bubble-status: light-dark(#e8e7e0, #232530);
+  --date-pill-bg: light-dark(rgba(255, 255, 255, 0.92), rgba(40, 42, 54, 0.92));
+  --date-pill-fg: light-dark(#4d5880, #d8d9e8);
+  --accent-green: light-dark(#6d28d9, #bd93f9);
+  --accent-green-dark: light-dark(#5b21b6, #a374f0);
+  --accent-btn-bg: light-dark(#6d28d9, #bd93f9);
+  --accent-btn-hover: light-dark(#5b21b6, #cfaeff);
+  --accent-btn-fg: light-dark(#ffffff, #191a21);
+  --link-in: light-dark(#6226c9, #bd93f9);
+  --link-out: light-dark(#521eb0, #8be9fd);
+  --text-primary: light-dark(#222430, #f8f8f2);
+  --text-secondary: light-dark(#485276, #c6cce3);
+  --text-muted: light-dark(#525e88, #a2aed4);
+  --footer-in: light-dark(#525e88, #a6b2d8);
+  --footer-out: light-dark(#4a3d6e, #d4c6f5);
+  --sender-fg: light-dark(#6226c9, #ff79c6);
+  --error-fg: light-dark(#c41e3a, #ff7b7b);
+  --icon-fg: light-dark(#3b3e52, #d8d9e8);
+  --send-disabled: light-dark(#aeb2c8, #5c607a);
+  --scrollbar-thumb: light-dark(rgba(77, 88, 128, 0.3), #6272a4);
+  --verify-empty: light-dark(#d4d6e6, #44475a);
+}

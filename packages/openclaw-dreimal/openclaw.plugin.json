@@ -1,0 +1,81 @@
+{
+  "id": "dreimal",
+  "categories": ["channels"],
+  "name": "Dreimal (Threema 2.0)",
+  "description": "OpenClaw channel plugin backed by local Dreimal daemons (Mode A personal assist + Mode B dedicated bot profiles).",
+  "activation": {
+    "onStartup": false
+  },
+  "channels": ["dreimal"],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  },
+  "channelConfigs": {
+    "dreimal": {
+      "schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": { "type": "boolean" },
+          "defaultAccount": { "type": "string" },
+          "baseUrl": { "type": "string" },
+          "token": { "type": "string" },
+          "tokenFile": { "type": "string" },
+          "mode": { "type": "string", "enum": ["assist", "bot"], "default": "bot" },
+          "dmPolicy": { "type": "string", "enum": ["allowlist", "open", "disabled"], "default": "allowlist" },
+          "allowFrom": { "type": "array", "items": { "type": "string" } },
+          "groupPolicy": { "type": "string", "enum": ["allowlist", "open", "disabled"], "default": "allowlist" },
+          "groupAllowFrom": { "type": "array", "items": { "type": "string" } },
+          "requireMention": { "type": "boolean", "default": true },
+          "mentionPatterns": { "type": "array", "items": { "type": "string" } },
+          "autoReply": { "type": "boolean", "default": true },
+          "markReadOnInbound": { "type": "boolean", "default": true },
+          "textChunkLimit": { "type": "integer", "minimum": 200, "maximum": 16000, "default": 3500 },
+          "formatting": { "type": "string", "enum": ["threema", "plain"], "default": "threema" },
+          "accounts": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "name": { "type": "string" },
+                "baseUrl": { "type": "string" },
+                "token": { "type": "string" },
+                "tokenFile": { "type": "string" },
+                "mode": { "type": "string", "enum": ["assist", "bot"] },
+                "dmPolicy": { "type": "string", "enum": ["allowlist", "open", "disabled"] },
+                "allowFrom": { "type": "array", "items": { "type": "string" } },
+                "groupPolicy": { "type": "string", "enum": ["allowlist", "open", "disabled"] },
+                "groupAllowFrom": { "type": "array", "items": { "type": "string" } },
+                "requireMention": { "type": "boolean" },
+                "mentionPatterns": { "type": "array", "items": { "type": "string" } },
+                "autoReply": { "type": "boolean" },
+                "markReadOnInbound": { "type": "boolean" },
+                "textChunkLimit": { "type": "integer", "minimum": 200, "maximum": 16000 },
+                "formatting": { "type": "string", "enum": ["threema", "plain"] }
+              }
+            }
+          }
+        }
+      },
+      "uiHints": {
+        "baseUrl": {
+          "label": "Dreimal Base URL",
+          "help": "Loopback URL of the Dreimal daemon, e.g. http://127.0.0.1:18820"
+        },
+        "tokenFile": {
+          "label": "Token File Path",
+          "help": "Path to a 0600 file holding the scoped Bearer token (assist or bot scope)."
+        },
+        "mode": {
+          "label": "Profile Mode",
+          "help": "'assist' for strictly allowlisted personal-profile assistance; 'bot' for a dedicated bot Threema ID."
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,43 @@
+/* Gruvbox declarative theme for Dreimal WebGUI (Gruvbox Light & Dark via light-dark()). */
+
+:root[data-theme="gruvbox"] {
+  --header-bg: light-dark(#3c3836, #1d2021);
+  --header-fg: #fbf1c7;
+  --header-muted: light-dark(#d5c4a1, #a89984);
+  --tab-bg: light-dark(#ebdbb2, #282828);
+  --tab-fg: light-dark(#504945, #bdae93);
+  --tab-active-fg: light-dark(#282828, #fbf1c7);
+  --list-bg: light-dark(#fbf1c7, #282828);
+  --list-hover: light-dark(#f2e5bc, #32302f);
+  --list-active: light-dark(#ebdbb2, #3c3836);
+  --surface-bg: light-dark(#fdf6da, #282828);
+  --surface-subtle: light-dark(#ebdbb2, #32302f);
+  --composer-pill-bg: light-dark(#ebdbb2, #3c3836);
+  --input-bg: light-dark(#fdf6da, #1d2021);
+  --input-border: light-dark(#c7b58e, #504945);
+  --divider: light-dark(#dfcfa2, #3c3836);
+  --canvas-bg: light-dark(#f2e5bc, #1d2021);
+  --bubble-out: light-dark(#dce5be, #344225);
+  --bubble-in: light-dark(#fdf6da, #32302f);
+  --bubble-status: light-dark(#ebdbb2, #282828);
+  --date-pill-bg: light-dark(rgba(253, 246, 218, 0.92), rgba(50, 48, 47, 0.92));
+  --date-pill-fg: light-dark(#504945, #ebdbb2);
+  --accent-green: light-dark(#79740e, #b8bb26);
+  --accent-green-dark: light-dark(#5f5b0b, #98971a);
+  --accent-btn-bg: light-dark(#63600b, #b8bb26);
+  --accent-btn-hover: light-dark(#4e4b08, #cbd03c);
+  --accent-btn-fg: light-dark(#fbf1c7, #1d2021);
+  --link-in: light-dark(#076678, #83a598);
+  --link-out: light-dark(#065564, #8ec07c);
+  --text-primary: light-dark(#282828, #ebdbb2);
+  --text-secondary: light-dark(#504945, #d5c4a1);
+  --text-muted: light-dark(#61564e, #bdae93);
+  --footer-in: light-dark(#61564e, #bdae93);
+  --footer-out: light-dark(#475234, #c5d4a6);
+  --sender-fg: light-dark(#9d0006, #fabd2f);
+  --error-fg: light-dark(#9d0006, #fb6f66);
+  --icon-fg: light-dark(#3c3836, #ebdbb2);
+  --send-disabled: light-dark(#b0a284, #665c54);
+  --scrollbar-thumb: light-dark(rgba(60, 56, 54, 0.3), #665c54);
+  --verify-empty: light-dark(#d5c4a1, #504945);
+}

@@ -1,0 +1,38 @@
+/* Self-hosted SIL OFL 1.1 font: OpenMono. */
+
+@font-face {
+  font-family: "OpenMono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("openmono-regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "OpenMono";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url("openmono-italic.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "OpenMono";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("openmono-bold.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "OpenMono";
+  font-style: italic;
+  font-weight: 700;
+  font-display: swap;
+  src: url("openmono-bold-italic.woff2") format("woff2");
+}
+
+:root[data-font="openmono"] {
+  --font-ui: "OpenMono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-chat: "OpenMono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}

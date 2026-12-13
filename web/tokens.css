@@ -1,0 +1,133 @@
+/*
+ * Semantic Design Token Contract for Dreimal WebGUI.
+ * Default theme: Official Threema Consumer (warm charcoal dark + classic light).
+ * Additional themes in /themes/*.css override ONLY these custom properties.
+ *
+ * Typography respects <meta name="text-scale" content="scale"> (never sets a
+ * fixed root font-size on html/:root) and normalizes x-height across typefaces
+ * per DIN 1450:2013 using font-size-adjust.
+ */
+
+:root {
+  color-scheme: light dark;
+
+  /* Surfaces & Chrome */
+  --header-bg: light-dark(#424242, #242422);
+  --header-fg: #f3f4f6;
+  --header-muted: light-dark(#cfcfcf, #a8a8a3);
+  --tab-bg: light-dark(#f5f5f5, #1e1e1c);
+  --tab-fg: light-dark(#444444, #a8a8a3);
+  --tab-active-fg: light-dark(#111111, #f3f4f6);
+  --list-bg: light-dark(#ffffff, #1e1e1c);
+  --list-hover: light-dark(#f5f5f5, #272725);
+  --list-active: light-dark(#ebebeb, #30302e);
+  --surface-bg: light-dark(#ffffff, #242422);
+  --surface-subtle: light-dark(#f5f5f5, #2a2a28);
+  --composer-pill-bg: light-dark(#f2f2f0, #2e2e2c);
+  --input-bg: light-dark(#ffffff, #181816);
+  --input-border: light-dark(#c8c8c8, #444442);
+  --divider: light-dark(#e0e0e0, #343432);
+  --canvas-bg: light-dark(#efebe9, #151513);
+  --canvas-doodle: url("/doodle.svg");
+
+  /* Bubbles & Status */
+  --bubble-out: light-dark(#dff0d8, #134731);
+  --bubble-in: light-dark(#ffffff, #2c2c2b);
+  --bubble-status: light-dark(#e6e2df, #262624);
+  --bubble-shadow: light-dark(0 1px 2px rgba(0, 0, 0, 0.14), 0 1px 3px rgba(0, 0, 0, 0.42));
+  --date-pill-bg: light-dark(rgba(255, 255, 255, 0.88), rgba(42, 42, 40, 0.92));
+  --date-pill-fg: light-dark(#555555, #d4d4d0);
+
+  /* Accents & Semantic Text */
+  --accent-green: light-dark(#05a63f, #40e692);
+  --accent-green-dark: light-dark(#048232, #2cc47e);
+  --accent-btn-bg: light-dark(#048232, #40e692);
+  --accent-btn-hover: light-dark(#036b29, #5feaa3);
+  --accent-btn-fg: light-dark(#ffffff, #151513);
+  --link-in: light-dark(#048232, #40e692);
+  --link-out: light-dark(#03732b, #7deeb5);
+  --text-primary: light-dark(#1a1a1a, #f3f4f6);
+  --text-secondary: light-dark(#555555, #b8b8b4);
+  --text-muted: light-dark(#6e6e6e, #9a9a95);
+  --footer-in: light-dark(#606060, #b0b0ab);
+  --footer-out: light-dark(#4e5e4b, #b5dec9);
+  --sender-fg: light-dark(#1976d2, #7ab8ff);
+  --error-fg: light-dark(#c62828, #ff8a80);
+
+  /* Controls & Feedback */
+  --icon-fg: light-dark(#333333, #d4d4d0);
+  --icon-hover: light-dark(rgba(0, 0, 0, 0.07), rgba(255, 255, 255, 0.1));
+  --send-disabled: light-dark(#bdbdbd, #5b5b5a);
+  --send-hover: light-dark(rgba(5, 166, 63, 0.12), rgba(64, 230, 146, 0.15));
+  --chip-bg: light-dark(rgba(255, 255, 255, 0.78), rgba(21, 21, 19, 0.48));
+  --chip-border: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.12));
+  --file-bg: light-dark(rgba(0, 0, 0, 0.05), rgba(255, 255, 255, 0.07));
+  --file-hover: light-dark(rgba(0, 0, 0, 0.09), rgba(255, 255, 255, 0.13));
+  --drop-bg: light-dark(rgba(255, 255, 255, 0.9), rgba(21, 21, 19, 0.88));
+  --scrollbar-thumb: light-dark(rgba(0, 0, 0, 0.24), #7a7a76);
+  --scrollbar-thumb-hover: light-dark(rgba(0, 0, 0, 0.4), #9a9a95);
+  --verify-empty: light-dark(#cfd8dc, #444442);
+  --shadow-card: light-dark(0 6px 24px rgba(0, 0, 0, 0.16), 0 10px 32px rgba(0, 0, 0, 0.52));
+  --shadow-popover: light-dark(0 6px 20px rgba(0, 0, 0, 0.16), 0 8px 26px rgba(0, 0, 0, 0.55));
+
+  /* Typography & Device-Local Scale */
+  --font-ui: "Roboto", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-chat: "Roboto", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* Optical font weights (dark mode steps down subtly to counter light-on-dark halation;
+   * --fw-regular stays >= 350 so static/system fonts never snap down to spindly 300 Light) */
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --fw-bold: 700;
+  --bold-tracking: 0em;
+  --bold-fg: inherit;
+  --text-scale: 1;
+  --bubble-radius: 16px;
+  --bubble-tail-radius: 4px;
+
+  accent-color: var(--accent-green);
+}
+
+/* Reflect explicit <meta name="color-scheme"> override in CSS (modern-web-guidance: dark-mode-toggle) */
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+  --canvas-doodle: url("/doodle-dark.svg");
+  --fw-regular: 365;
+  --fw-medium: 450;
+  --fw-semibold: 510;
+  --fw-bold: 565;
+  --bold-tracking: 0.012em;
+  --bold-fg: color-mix(in oklab, var(--text-primary) 92%, var(--canvas-bg));
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
+  --canvas-doodle: url("/doodle.svg");
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not(:has(> head > meta[name="color-scheme"][content="light"])) {
+    --canvas-doodle: url("/doodle-dark.svg");
+    --fw-regular: 365;
+    --fw-medium: 450;
+    --fw-semibold: 510;
+    --fw-bold: 565;
+    --bold-tracking: 0.012em;
+    --bold-fg: color-mix(in oklab, var(--text-primary) 92%, var(--canvas-bg));
+  }
+}
+
+/*
+ * Additional font families are declared declaratively in /fonts/<id>.css (each file
+ * defines both @font-face rules and :root[data-font="<id>"] token overrides) and
+ * registered in /themes/registry.json (Single Source of Truth).
+ */
+
+/* Device-local ergonomic text scale presets (relative to OS 1rem via <meta name="text-scale">)
+ * compact (0.85) targets DIN 1450:2013 body text (~13' x-height at 30 cm on ~395 PPI phones,
+ * staying above Legge & Bigelow 12' critical print size floor). */
+:root[data-text-scale="compact"] { --text-scale: 0.85; }
+:root[data-text-scale="normal"]  { --text-scale: 1; }
+:root[data-text-scale="large"]   { --text-scale: 1.12; }
+:root[data-text-scale="xlarge"]  { --text-scale: 1.25; }
