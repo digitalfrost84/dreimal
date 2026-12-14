@@ -1275,8 +1275,9 @@ export function createMessageActionsController({
 
     // Desktop right-click context menu on bubble
     bubble.addEventListener('contextmenu', (ev) => {
-      // Allow native context menu if user highlighted text and right-clicked a link
-      if (ev.target?.closest?.('a') && window.getSelection()?.toString()) return;
+      // Allow native context menu when right-clicking a link or highlighted text
+      const targetEl = ev.target instanceof Element ? ev.target : ev.target?.parentElement;
+      if (targetEl?.closest?.('a') || window.getSelection()?.toString().trim()) return;
       ev.preventDefault();
       openMessageMenu({ chatId, msg, point: { x: ev.clientX, y: ev.clientY } });
     });

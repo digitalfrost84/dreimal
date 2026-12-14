@@ -615,4 +615,178 @@ describe('Slice 1: Real Chromium WebGUI E2E (menu, reactions, reply, edit, delet
             fs.rmSync(h.tmpDir, { recursive: true, force: true });
         }
     });
+
+    it('preserves native context menu on links and text selections while keeping custom bubble menu elsewhere', async () => {
+        const pwPath =
+            process.env.PLAYWRIGHT_CORE ||
+            path.join(os.homedir(), '.openclaw', 'workspace', 'node_modules', 'playwright', 'index.js');
+        if (!fs.existsSync(pwPath)) {
+            return;
+        }
+        const { chromium } = require(pwPath);
+
+        const h = makeHarness(3000);
+        h.runtime.messagesByChat.get('contact:DOM11111')!.push({
+            id: '1003',
+            chatId: 'contact:DOM11111',
+            ordinal: 3,
+            kind: 'regular',
+            direction: 'inbound',
+            sender: { type: 'contact', identity: 'DOM11111', name: 'Alice' },
+            text: 'Schau mal https://example.com/test hier rein',
+            status: { createdAt: '2026-12-13T16:01:00.000Z', receivedAt: '2026-12-13T16:01:01.000Z' },
+        });
+        const { port } = await h.server.start();
+        const base = `http://127.0.0.1:${port}`;
+        const browser = await chromium.launch({ headless: true });
+
+        try {
+            const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+            const page = await context.newPage();
+
+            await page.goto(base, { waitUntil: 'networkidle' });
+            await page.fill('#token-input', h.webToken);
+            await page.click('#login-submit');
+            await page.waitForSelector('.chat-row');
+            await page.click('.chat-row[data-chat-id="contact:DOM11111"]');
+            await page.waitForSelector('.msg-row[data-message-id="1003"] a');
+
+            // 1. Right-click directly on a link without selecting text -> native menu allowed
+            const linkResult = await page.evaluate(() => {
+                window.getSelection()?.removeAllRanges();
+                const link = document.querySelector('.msg-row[data-message-id="1003"] a');
+                if (!link) throw new Error('link missing');
+                const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 200 });
+                link.dispatchEvent(ev);
+                const popoverOpen = Boolean(document.querySelector('#msg-context-popover:popover-open'));
+                return { defaultPrevented: ev.defaultPrevented, popoverOpen };
+            });
+            assert.equal(linkResult.defaultPrevented, false, 'right-click on link must not call preventDefault');
+            assert.equal(linkResult.popoverOpen, false, 'right-click on link must not open custom message popover');
+
+            // 2. Right-click on selected plain text -> native menu allowed
+            const selectionResult = await page.evaluate(() => {
+                const textEl = document.querySelector('.msg-row[data-message-id="1001"] .bubble-text');
+                if (!textEl) throw new Error('bubble-text missing');
+                const range = document.createRange();
+                range.selectNodeContents(textEl);
+                const sel = window.getSelection();
+                sel?.removeAllRanges();
+                sel?.addRange(range);
+                const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 200 });
+                textEl.dispatchEvent(ev);
+                const popoverOpen = Boolean(document.querySelector('#msg-context-popover:popover-open'));
+                sel?.removeAllRanges();
+                return { defaultPrevented: ev.defaultPrevented, popoverOpen };
+            });
+            assert.equal(selectionResult.defaultPrevented, false, 'right-click on selected text must not call preventDefault');
+            assert.equal(selectionResult.popoverOpen, false, 'right-click on selected text must not open custom message popover');
+
+            // 3. Right-click on plain bubble without link or selection -> custom message menu opens
+            const bubbleResult = await page.evaluate(() => {
+                window.getSelection()?.removeAllRanges();
+                const textEl = document.querySelector('.msg-row[data-message-id="1001"] .bubble-text');
+                if (!textEl) throw new Error('bubble-text missing');
+                const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 200 });
+                textEl.dispatchEvent(ev);
+                const popoverOpen = Boolean(document.querySelector('#msg-context-popover:popover-open'));
+                return { defaultPrevented: ev.defaultPrevented, popoverOpen };
+            });
+            assert.equal(bubbleResult.defaultPrevented, true, 'right-click on plain bubble should call preventDefault');
+            assert.equal(bubbleResult.popoverOpen, true, 'right-click on plain bubble should open custom message popover');
+
+            // 4. Escape cascade: detail dialog -> composer reply -> active chat, plus Ctrl+K search
+            await page.keyboard.press('Escape'); // closes open popover first
+            await page.click('#chat-header-info-btn');
+            await page.waitForSelector('#chat-info-dialog[open]');
+            await page.keyboard.press('Escape');
+            await page.waitForFunction(() => !document.getElementById('chat-info-dialog')?.hasAttribute('open'));
+            assert.equal(await page.locator('#app-view').evaluate((el: Element) => el.classList.contains('has-open-chat')), true);
+
+            // Start reply, blur composer, Esc cancels reply without closing chat
+            const row1001 = page.locator('.msg-row[data-message-id="1001"]');
+            await row1001.hover();
+            await row1001.locator('.msg-hover-btn[aria-label="Antworten"]').click();
+            await page.waitForSelector('#composer-action-bar[data-mode="replying"]:not([hidden])');
+            await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur?.());
+            await page.keyboard.press('Escape');
+            assert.equal(await page.locator('#composer-action-bar').getAttribute('hidden'), '');
+            assert.equal(await page.locator('#app-view').evaluate((el: Element) => el.classList.contains('has-open-chat')), true);
+
+            // Next Esc closes the active conversation
+            await page.keyboard.press('Escape');
+            await page.waitForFunction(() => !document.getElementById('app-view')?.classList.contains('has-open-chat'));
+
+            // Ctrl+K opens & focuses search; Esc clears and hides it
+            await page.keyboard.press('Control+k');
+            await page.waitForSelector('#search-box:not([hidden])');
+            assert.equal(await page.evaluate(() => document.activeElement?.id), 'search-input');
+            await page.keyboard.type('Alice');
+            await page.keyboard.press('Escape');
+            assert.equal(await page.inputValue('#search-input'), '');
+            assert.equal(await page.locator('#search-box').getAttribute('hidden'), '');
+        } finally {
+            await browser.close();
+            await h.server.close();
+            h.meta.close();
+            fs.rmSync(h.tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    it('routes external link clicks through top-level navigation in Desktop App mode so Tauri on_navigation opens default browser', async () => {
+        const pwPath =
+            process.env.PLAYWRIGHT_CORE ||
+            path.join(os.homedir(), '.openclaw', 'workspace', 'node_modules', 'playwright', 'index.js');
+        if (!fs.existsSync(pwPath)) {
+            return;
+        }
+        const { chromium } = require(pwPath);
+
+        const h = makeHarness(3000);
+        h.runtime.messagesByChat.get('contact:DOM11111')!.push({
+            id: '1003',
+            chatId: 'contact:DOM11111',
+            ordinal: 3,
+            kind: 'regular',
+            direction: 'inbound',
+            sender: { type: 'contact', identity: 'DOM11111', name: 'Alice' },
+            text: 'Link: https://example.com/desktop-test',
+            status: { createdAt: '2026-12-13T16:01:00.000Z', receivedAt: '2026-12-13T16:01:01.000Z' },
+        });
+        const { port } = await h.server.start();
+        const base = `http://127.0.0.1:${port}`;
+        const browser = await chromium.launch({ headless: true });
+
+        try {
+            const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+            await context.addInitScript(() => {
+                (window as unknown as { __THREEMA_DESKTOP__: unknown }).__THREEMA_DESKTOP__ = Object.freeze({
+                    platform: 'windows',
+                    nativeNotifications: true,
+                });
+            });
+            const page = await context.newPage();
+            const navigatedExternal: string[] = [];
+            await page.route('https://example.com/**', async (route: { request: () => { url: () => string }; abort: () => Promise<void> }) => {
+                navigatedExternal.push(route.request().url());
+                await route.abort();
+            });
+
+            await page.goto(base, { waitUntil: 'networkidle' });
+            await page.fill('#token-input', h.webToken);
+            await page.click('#login-submit');
+            await page.waitForSelector('.chat-row');
+            await page.click('.chat-row[data-chat-id="contact:DOM11111"]');
+            await page.waitForSelector('.msg-row[data-message-id="1003"] a');
+
+            await page.click('.msg-row[data-message-id="1003"] a');
+            await page.waitForTimeout(150);
+            assert.deepEqual(navigatedExternal, ['https://example.com/desktop-test']);
+        } finally {
+            await browser.close();
+            await h.server.close();
+            h.meta.close();
+            fs.rmSync(h.tmpDir, { recursive: true, force: true });
+        }
+    });
 });

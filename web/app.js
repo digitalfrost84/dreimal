@@ -17,7 +17,7 @@ import {
   createPollCreatorController,
   createVoiceNoteRecorder,
 } from './media-composer.js?v=1';
-import { createMessageActionsController } from './message-actions.js?v=3';
+import { createMessageActionsController } from './message-actions.js?v=4';
 import {
   DELETED_MESSAGE_LABEL,
   STATUS_MESSAGE_FALLBACK,
@@ -68,7 +68,7 @@ const swUrlPolicy = window.trustedTypes?.createPolicy('threema-sw', {
 
 function registerServiceWorker() {
   if (!('serviceWorker' in navigator)) return;
-  const rawUrl = '/sw.js?v=16';
+  const rawUrl = '/sw.js?v=18';
   const scriptUrl = swUrlPolicy ? swUrlPolicy.createScriptURL(rawUrl) : rawUrl;
   void navigator.serviceWorker
     .register(scriptUrl, { scope: '/', updateViaCache: 'none' })
@@ -3729,10 +3729,134 @@ els.dictationCleanupSegmented?.addEventListener('click', (ev) => {
   }
 });
 
+// External links in Windows Desktop App (WebView2):
+// Under Cross-Origin-Opener-Policy: same-origin + rel="noopener", target="_blank" can drop
+// the URL in WebView2's NewWindowRequested hook. Routing ordinary left-clicks on external links
+// through top-level navigation hits Tauri's on_navigation handler, which opens the system default
+// browser and cancels WebView navigation so the chat stays open.
+if (isDesktopAppHost()) {
+  document.addEventListener('click', (ev) => {
+    if (ev.defaultPrevented || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) {
+      return;
+    }
+    const targetEl = ev.target instanceof Element ? ev.target : ev.target?.parentElement;
+    const anchor = targetEl?.closest?.('a[href]');
+    if (!anchor || anchor.hasAttribute('download')) return;
+    let url;
+    try {
+      url = new URL(anchor.href, window.location.href);
+    } catch {
+      return;
+    }
+    const isExternalScheme = url.protocol === 'mailto:';
+    const isExternalHttp =
+      (url.protocol === 'http:' || url.protocol === 'https:') && url.origin !== window.location.origin;
+    if (!isExternalScheme && !isExternalHttp) return;
+    ev.preventDefault();
+    window.location.assign(url.href);
+  });
+}
+
+function stepChatListSelection(delta) {
+  const rows = [...els.chatList.querySelectorAll('.chat-row[data-chat-id]')];
+  if (rows.length === 0) return;
+  const currentIdx = rows.findIndex((row) => row.dataset.chatId === state.activeChatId);
+  const nextIdx = currentIdx < 0 ? (delta > 0 ? 0 : rows.length - 1) : (currentIdx + delta + rows.length) % rows.length;
+  const nextRow = rows[nextIdx];
+  if (nextRow?.dataset.chatId) {
+    void openConversation(nextRow.dataset.chatId);
+  }
+}
+
+// Global keyboard standards:
+// - Ctrl/Cmd+K: open & focus chat search
+// - Alt+ArrowUp/Down: switch previous/next chat
+// - Escape: deterministic inner-to-outer dismiss cascade (never steals from open dialogs/popovers)
 document.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Escape' && dictation.active) {
+  if (ev.defaultPrevented || els.appView.hidden) return;
+  if (document.querySelector('dialog[open], [popover]:popover-open')) return;
+
+  if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === 'k') {
+    ev.preventDefault();
+    els.searchBox.hidden = false;
+    els.searchInput.focus();
+    els.searchInput.select();
+    return;
+  }
+
+  if (ev.altKey && !ev.ctrlKey && !ev.metaKey && (ev.key === 'ArrowDown' || ev.key === 'ArrowUp')) {
+    ev.preventDefault();
+    stepChatListSelection(ev.key === 'ArrowDown' ? 1 : -1);
+    return;
+  }
+
+  if (ev.key !== 'Escape') return;
+
+  if (dictation.active) {
     ev.preventDefault();
     dictation.cancel();
+    return;
+  }
+  if (voiceRecorder.isRecording()) {
+    ev.preventDefault();
+    voiceRecorder.cancel();
+    return;
+  }
+  if (mentionAutocomplete.isOpen()) {
+    ev.preventDefault();
+    mentionAutocomplete.close();
+    return;
+  }
+  if (state.emojiMenu.open) {
+    ev.preventDefault();
+    closeEmojiMenu();
+    return;
+  }
+  if (wordPredict.activeGhost) {
+    ev.preventDefault();
+    wordPredict.dismiss();
+    return;
+  }
+  if (messageActions.getComposerMode() !== 'idle') {
+    ev.preventDefault();
+    messageActions.cancelComposerAction({ restoreDraft: true });
+    return;
+  }
+  if (state.pendingAttachment || state.pendingAttachments.length > 0) {
+    ev.preventDefault();
+    clearPendingAttachment();
+    return;
+  }
+  if (state.pendingLinkPreview) {
+    ev.preventDefault();
+    clearPendingLinkPreview({ rememberDismissed: true });
+    return;
+  }
+  if (!els.searchBox.hidden && (els.searchInput.value || els.searchBox.dataset.alwaysVisible !== 'true')) {
+    ev.preventDefault();
+    els.searchInput.value = '';
+    state.searchQuery = '';
+    if (els.searchBox.dataset.alwaysVisible !== 'true') {
+      els.searchBox.hidden = true;
+    }
+    fullTextSearch.clear();
+    renderChatList();
+    els.searchInput.blur();
+    return;
+  }
+  if (state.showArchived) {
+    ev.preventDefault();
+    setArchiveView(false, { focusTarget: true });
+    return;
+  }
+  if (state.activeChatId) {
+    ev.preventDefault();
+    closeConversation();
+    return;
+  }
+  if (state.activeTab === 'contacts') {
+    ev.preventDefault();
+    els.tabChats.click();
   }
 });
 
@@ -3809,13 +3933,6 @@ els.archiveBackBtn?.addEventListener('click', () => {
   setArchiveView(false, { focusTarget: true });
 });
 
-document.addEventListener('keydown', (ev) => {
-  if (ev.key !== 'Escape' || !state.showArchived) return;
-  if (document.querySelector('dialog[open], [popover]:popover-open')) return;
-  if (document.activeElement === els.searchInput) return;
-  setArchiveView(false, { focusTarget: true });
-});
-
 els.searchToggle?.addEventListener('click', () => {
   const willShow = els.searchBox.hidden;
   els.searchBox.hidden = !willShow;
@@ -3842,6 +3959,7 @@ els.searchInput.addEventListener('input', () => {
 
 els.searchInput.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape') {
+    ev.preventDefault();
     els.searchInput.value = '';
     state.searchQuery = '';
     if (els.searchBox.dataset.alwaysVisible !== 'true') {
@@ -3849,6 +3967,7 @@ els.searchInput.addEventListener('keydown', (ev) => {
     }
     fullTextSearch.clear();
     renderChatList();
+    els.searchInput.blur();
   }
 });
 
@@ -5433,6 +5552,17 @@ const uiPrefs = (function createUiPrefsEngine() {
     });
 
     els.settingsDialog?.addEventListener('cancel', (ev) => {
+      if (discardOpen) {
+        ev.preventDefault();
+        clearDiscard();
+        syncDom();
+        return;
+      }
+      if (els.dictationProviderForm && !els.dictationProviderForm.hidden) {
+        ev.preventDefault();
+        closeSttProviderForm();
+        return;
+      }
       if (isDirty()) {
         ev.preventDefault();
         openDiscardPrompt({ type: 'close' });
