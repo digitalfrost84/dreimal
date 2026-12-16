@@ -118,6 +118,8 @@ jobs:
 
       - name: Run Desktop Rust unit tests
         working-directory: desktop/src-tauri
+        env:
+          TAURI_CONFIG: '{"bundle":{"resources":[]}}'
         run: cargo test --lib
 
       - name: Install desktop dependencies
