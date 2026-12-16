@@ -1,0 +1,190 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build & publish (e.g. v0.4.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve and validate release version
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+            echo "Invalid release tag: $TAG (expected vX.Y.Z)" >&2
+            exit 1
+          fi
+          VERSION="${BASH_REMATCH[1]}"
+          node -e '
+            const fs = require("node:fs");
+            const expected = process.argv[1];
+            const jsonFiles = [
+              "package.json",
+              "desktop/package.json",
+              "desktop/src-tauri/tauri.conf.json",
+              "packages/openclaw-dreimal/package.json",
+            ];
+            for (const f of jsonFiles) {
+              const v = JSON.parse(fs.readFileSync(f, "utf8")).version;
+              if (v !== expected) throw new Error(`${f} version ${v} !== ${expected}`);
+            }
+            const cargo = fs.readFileSync("desktop/src-tauri/Cargo.toml", "utf8");
+            const m = /^version\s*=\s*"([^"]+)"/m.exec(cargo);
+            if (!m || m[1] !== expected) throw new Error(`Cargo.toml version ${m?.[1]} !== ${expected}`);
+            console.log(`All 5 manifests match ${expected}`);
+          ' "$VERSION"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm run typecheck
+
+      - name: Run core, security & plugin tests
+        run: |
+          node --test \
+            test/meta-auth.test.ts \
+            test/server.test.ts \
+            test/tls-pinning.test.ts \
+            test/dictation.test.ts \
+            test/link-preview.test.ts \
+            test/clean-links.test.ts \
+            test/themes.test.ts \
+            test/text-format.test.ts \
+            test/emoji.test.ts \
+            test/word-predict.test.ts \
+            packages/openclaw-dreimal/test/plugin.test.ts
+
+  release-windows-remote:
+    needs: verify
+    runs-on: windows-latest
+    env:
+      RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+      RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+
+      - name: Run Desktop Rust unit tests
+        working-directory: desktop/src-tauri
+        run: cargo test --lib
+
+      - name: Install desktop dependencies
+        run: pnpm --dir desktop install --frozen-lockfile
+
+      - name: Build Windows Remote Thin Client (NSIS)
+        run: pnpm --dir desktop run build:win-remote
+
+      - name: Stage release assets and SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = $env:RELEASE_VERSION
+          $nsisDir = Join-Path $PWD "desktop\src-tauri\target\release\bundle\nsis"
+          $srcExe = Get-ChildItem -Path $nsisDir -Filter "Dreimal_*_x64-setup.exe" | Select-Object -First 1
+          if (-not $srcExe) {
+            throw "Expected NSIS installer not found in $nsisDir"
+          }
+          $outDir = Join-Path $PWD "release-assets"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $dstName = "Dreimal_${ver}_x64-remote-setup.exe"
+          $dstPath = Join-Path $outDir $dstName
+          Copy-Item -Path $srcExe.FullName -Destination $dstPath -Force
+          $hash = (Get-FileHash -Path $dstPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sumLine = "$hash  $dstName`n"
+          [System.IO.File]::WriteAllText((Join-Path $outDir "SHA256SUMS.txt"), $sumLine, (New-Object System.Text.UTF8Encoding($false)))
+          Get-ChildItem -Path $outDir
+          Get-Content -Path (Join-Path $outDir "SHA256SUMS.txt")
+
+      - name: Extract release notes from CHANGELOG.md
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs");
+            const ver = process.env.RELEASE_VERSION;
+            const changelog = fs.readFileSync("CHANGELOG.md", "utf8");
+            const escaped = ver.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const re = new RegExp(`^## \\[${escaped}\\][^\\n]*\\n([\\s\\S]*?)(?=\\n## \\[|(?![\\s\\S]))`, "m");
+            const m = re.exec(changelog);
+            const section = (m ? m[1] : "").trim();
+            const exe = `Dreimal_${ver}_x64-remote-setup.exe`;
+            const body = [
+              `Release **Dreimal v${ver}** — self-hosted WebGUI, Mobile PWA, Windows Desktop client, and API daemon for Threema 2.0.`,
+              "",
+              section || "Quality-of-life improvements and fixes.",
+              "",
+              "### Windows Desktop Installer",
+              `Attached **\`${exe}\`** is the pure **Remote Thin Client** (connects to your self-hosted daemon over HTTPS, zero bundled third-party Threema binaries). Verify with \`SHA256SUMS.txt\`.`,
+            ].join("\n");
+            fs.writeFileSync("release-notes.md", body + "\n", "utf8");
+          '
+          cat release-notes.md
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="$RELEASE_TAG"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "Dreimal $TAG" --notes-file release-notes.md
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "Dreimal $TAG" \
+              --notes-file release-notes.md \
+              --latest
+          fi

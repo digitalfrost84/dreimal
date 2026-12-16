@@ -2,7 +2,7 @@
 
 All notable changes to **Dreimal** are documented in this file.
 
-## [Unreleased]
+## [0.4.0] — 2026-12-16
 
 ### Added & Improved
 - **Android Web Share Target (`/share`):** Share links and text from any Android app directly into a chosen Dreimal chat.

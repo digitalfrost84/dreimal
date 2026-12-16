@@ -1,6 +1,6 @@
 {
   "name": "dreimal",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "Unofficial self-hosted Threema 2.0 Multi-Device daemon, WebGUI/PWA, Windows Desktop client, and OpenClaw channel bridge",
