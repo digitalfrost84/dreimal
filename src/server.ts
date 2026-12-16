@@ -29,6 +29,8 @@ import { type DictationConfigStore, SttConfigError } from './stt/config-store.ts
 import type { DictationRelay } from './stt/relay.ts';
 import { SttRegistry } from './stt/registry.ts';
 import { STT_AUDIO_CONTRACT } from './stt/types.ts';
+import { BaseWordPredictService } from './base-word-predict.ts';
+import { FastApiPredictService } from './fast-predict.ts';
 import { LinkPreviewService, validatePreviewTargetUrl } from './link-preview.ts';
 import { LocalPredictService } from './local-predict.ts';
 import { MessageHistoryCache } from './message-cache.ts';
@@ -47,7 +49,10 @@ export interface ThreemaCoreServerOptions {
     readonly maxWsQueue?: number;
     readonly sendTimeoutMs?: number;
     readonly linkPreview?: LinkPreviewService;
+    readonly fastPredict?: FastApiPredictService;
+    readonly baseWordPredict?: BaseWordPredictService;
     readonly localPredict?: LocalPredictService;
+    readonly predictDisabled?: boolean;
     readonly logger?: Pick<Console, 'info' | 'warn' | 'error'>;
 }
 
@@ -132,6 +137,8 @@ const STATIC_ASSETS: Record<
 > = {
     '/': { file: 'index.html', contentType: 'text/html; charset=utf-8' },
     '/index.html': { file: 'index.html', contentType: 'text/html; charset=utf-8' },
+    '/share': { file: 'index.html', contentType: 'text/html; charset=utf-8' },
+    '/share/': { file: 'index.html', contentType: 'text/html; charset=utf-8' },
     '/tokens.css': { file: 'tokens.css', contentType: 'text/css; charset=utf-8' },
     '/app.css': { file: 'app.css', contentType: 'text/css; charset=utf-8' },
     '/app.js': { file: 'app.js', contentType: 'application/javascript; charset=utf-8' },
@@ -171,6 +178,7 @@ const STATIC_ASSETS: Record<
     '/text-format.js': { file: 'text-format.js', contentType: 'application/javascript; charset=utf-8' },
     '/clean-links.js': { file: 'clean-links.js', contentType: 'application/javascript; charset=utf-8' },
     '/clean-urls-rules.js': { file: 'clean-urls-rules.js', contentType: 'application/javascript; charset=utf-8' },
+    '/share-target.js': { file: 'share-target.js', contentType: 'application/javascript; charset=utf-8' },
     '/message-preview.js': { file: 'message-preview.js', contentType: 'application/javascript; charset=utf-8' },
     '/message-actions.js': { file: 'message-actions.js', contentType: 'application/javascript; charset=utf-8' },
     '/media-composer.js': { file: 'media-composer.js', contentType: 'application/javascript; charset=utf-8' },
@@ -330,6 +338,25 @@ function isCrossSiteBlocked(req: http.IncomingMessage, isStaticAssetGet: boolean
     return true;
 }
 
+export function buildContentDisposition(disposition: 'inline' | 'attachment', fileName?: string): string | null {
+    const raw = typeof fileName === 'string' ? fileName : '';
+    const cleaned = raw.replace(/[\x00-\x1f\x7f/\\]/g, '_').trim();
+    if (!cleaned) {
+        return disposition === 'attachment' ? 'attachment' : null;
+    }
+    const cleanUnicode = /^\.+$/.test(cleaned) ? 'attachment' : cleaned;
+    const asciiCandidate = cleanUnicode
+        .replace(/[\u2013\u2014]/g, '-')
+        .replace(/["\\;]|[^\x20-\x7e]/g, '_')
+        .trim();
+    const asciiFallback = !asciiCandidate || /^\.+$/.test(asciiCandidate) ? 'attachment' : asciiCandidate;
+    const encodedUtf8 = encodeURIComponent(cleanUnicode).replace(
+        /['()*]/g,
+        (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+    );
+    return `${disposition}; filename="${asciiFallback}"; filename*=UTF-8''${encodedUtf8}`;
+}
+
 function sendJson(res: http.ServerResponse, status: number, body: unknown, extraHeaders: Record<string, string | string[]> = {}): void {
     const raw = JSON.stringify(body);
     res.writeHead(status, {
@@ -484,7 +511,10 @@ export class ThreemaCoreServer {
     private readonly _maxWsQueue: number;
     private readonly _sendTimeoutMs: number;
     private readonly _linkPreview: LinkPreviewService;
+    private readonly _fastPredict: FastApiPredictService;
+    private readonly _baseWordPredict: BaseWordPredictService;
     private readonly _localPredict: LocalPredictService;
+    private readonly _predictDisabled: boolean;
     private readonly _log: Pick<Console, 'info' | 'warn' | 'error'>;
     private readonly _startedAtMs = Date.now();
     private readonly _staticCache = new Map<string, CachedStaticAsset>();
@@ -513,7 +543,10 @@ export class ThreemaCoreServer {
         this._sendTimeoutMs = options.sendTimeoutMs ?? 15_000;
         this._linkPreview = options.linkPreview ?? new LinkPreviewService();
         this._log = options.logger ?? console;
+        this._fastPredict = options.fastPredict ?? new FastApiPredictService(undefined, this._log);
+        this._baseWordPredict = options.baseWordPredict ?? new BaseWordPredictService({ logger: this._log });
         this._localPredict = options.localPredict ?? new LocalPredictService({ logger: this._log });
+        this._predictDisabled = options.predictDisabled !== false;
 
         this._server = http.createServer((req, res) => {
             void this._handleHttp(req, res).catch((err: unknown) => {
@@ -581,6 +614,8 @@ export class ThreemaCoreServer {
         this._unsubscribeRuntime?.();
         this._unsubscribeRuntime = undefined;
         this._messageCache.close();
+        this._fastPredict.close();
+        this._baseWordPredict.close();
 
         for (const sub of this._subscribers) {
             try {
@@ -704,7 +739,7 @@ export class ThreemaCoreServer {
     }
 
     private _isEventVisibleTo(principal: AuthPrincipal, ev: StoredEvent): boolean {
-        if (ev.type === 'ui.prefs.updated') {
+        if (ev.type === 'ui.prefs.updated' || ev.type === 'message.star.updated') {
             return principal.scope === 'webgui';
         }
         if (ev.chatId === null) {
@@ -1310,20 +1345,96 @@ export class ThreemaCoreServer {
             return;
         }
 
-        // GET /v1/predict/status & POST /v1/predict (webgui-only loopback tiny-LLM prediction)
+        // GET /v1/predict/status & POST /v1/predict (webgui-only prediction endpoints)
         if (method === 'GET' && pathname === '/v1/predict/status') {
             if (principal.scope !== 'webgui') {
                 sendJson(res, 403, { error: { code: 'FORBIDDEN', message: 'Local prediction requires webgui scope' } });
                 return;
             }
+            if (this._predictDisabled) {
+                sendJson(res, 200, {
+                    available: false,
+                    model: null,
+                    circuit: 'closed',
+                    disabled: true,
+                    wordBase: { available: false, model: null, circuit: 'closed' },
+                    fastApi: { available: false, model: null, circuit: 'closed' },
+                });
+                return;
+            }
             const localStatus = await this._localPredict.getStatus();
-            sendJson(res, 200, localStatus);
+            const wordBaseStatus = await this._baseWordPredict.getStatus();
+            const fastApiStatus = this._fastPredict.getStatus();
+            sendJson(res, 200, {
+                ...localStatus,
+                wordBase: wordBaseStatus,
+                fastApi: fastApiStatus,
+            });
+            return;
+        }
+
+        // POST /v1/predict/word (webgui-only loopback single-word Base-LLM completion with P(word)/Z confidence)
+        if (method === 'POST' && pathname === '/v1/predict/word') {
+            if (principal.scope !== 'webgui') {
+                sendJson(res, 403, { error: { code: 'FORBIDDEN', message: 'Word prediction requires webgui scope' } });
+                return;
+            }
+            if (this._predictDisabled) {
+                sendJson(res, 200, { suffix: null, disabled: true });
+                return;
+            }
+            const body = await readJsonBody(req, 8 * 1024);
+            const chatId = typeof body.chatId === 'string' ? body.chatId : '';
+            const before = typeof body.before === 'string' ? body.before : '';
+            const prefix = typeof body.prefix === 'string' ? body.prefix : '';
+            if (!isValidChatId(chatId)) {
+                sendJson(res, 400, { error: { code: 'INVALID_CHAT_ID', message: 'Valid chatId is required' } });
+                return;
+            }
+            if (before.length > 600 || prefix.length > 64) {
+                sendJson(res, 200, { suffix: null });
+                return;
+            }
+            const conv = this._runtime.getConversation(chatId);
+            if (!conv) {
+                sendJson(res, 404, { error: { code: 'CONVERSATION_NOT_FOUND', message: 'Conversation not found' } });
+                return;
+            }
+            const page = await this._messageCache.getPage(chatId, { limit: 8 });
+            if (res.destroyed || res.writableEnded) return;
+            const abort = new AbortController();
+            res.once('close', () => {
+                if (!res.writableEnded) abort.abort();
+            });
+            const wordRes = await this._baseWordPredict.completeWord({
+                messages: page.messages,
+                before,
+                prefix,
+                signal: abort.signal,
+            });
+            if (res.writableEnded) return;
+            sendJson(
+                res,
+                200,
+                wordRes
+                    ? {
+                          suffix: wordRes.suffix,
+                          confidence: wordRes.confidence,
+                          model: wordRes.model,
+                          latencyMs: wordRes.latencyMs,
+                      }
+                    : { suffix: null },
+            );
             return;
         }
 
         if (method === 'POST' && pathname === '/v1/predict') {
             if (principal.scope !== 'webgui') {
                 sendJson(res, 403, { error: { code: 'FORBIDDEN', message: 'Local prediction requires webgui scope' } });
+                return;
+            }
+            if (this._predictDisabled) {
+                sendJson(res, 200, { suffix: null, disabled: true });
                 return;
             }
             const body = await readJsonBody(req, 8 * 1024);
@@ -1343,11 +1454,62 @@ export class ThreemaCoreServer {
                 return;
             }
             const page = await this._messageCache.getPage(chatId, { limit: 12 });
+            if (res.destroyed || res.writableEnded) return;
             const abort = new AbortController();
-            req.once('close', () => {
+            res.once('close', () => {
                 if (!res.writableEnded) abort.abort();
             });
 
+            if (draft.length === 0 && this._fastPredict.getStatus().available) {
+                const fastRes = await this._fastPredict.predictReplies({
+                    chatId,
+                    messages: page.messages,
+                    signal: abort.signal,
+                });
+                if (res.writableEnded || abort.signal.aborted) return;
+                if (fastRes && fastRes.choices.length > 0) {
+                    sendJson(res, 200, {
+                        suffix: fastRes.choices[0],
+                        choices: fastRes.choices,
+                        mode: 'reply',
+                        source: 'fast-api',
+                        model: fastRes.model,
+                        cached: fastRes.cached,
+                        latencyMs: fastRes.latencyMs,
+                    });
+                    return;
+                }
+                // If the configured fast API is still healthy and intentionally returned [SKIP]
+                // or no reply (e.g. user spoke last), do not fall back to a stopped local LLM.
+                if (this._fastPredict.getStatus().available) {
+                    sendJson(res, 200, { suffix: null, source: 'fast-api' });
+                    return;
+                }
+            }
+
+
+            if (draft.length > 0 && this._fastPredict.getStatus().available) {
+                const fastCont = await this._fastPredict.predictStream({
+                    messages: page.messages,
+                    draft,
+                    signal: abort.signal,
+                });
+                if (res.writableEnded || abort.signal.aborted) return;
+                if (fastCont && fastCont.suffix) {
+                    sendJson(res, 200, {
+                        suffix: fastCont.suffix,
+                        mode: fastCont.mode,
+                        source: 'fast-api',
+                        model: fastCont.model,
+                        latencyMs: fastCont.latencyMs,
+                    });
+                    return;
+                }
+                if (this._fastPredict.getStatus().available) {
+                    sendJson(res, 200, { suffix: null, source: 'fast-api' });
+                    return;
+                }
+            }
 
             const result = await this._localPredict.predict({
                 messages: page.messages,
@@ -1377,6 +1539,10 @@ export class ThreemaCoreServer {
                 sendJson(res, 403, { error: { code: 'FORBIDDEN', message: 'Local prediction requires webgui scope' } });
                 return;
             }
+            if (this._predictDisabled) {
+                sendJson(res, 200, { suffix: null, disabled: true });
+                return;
+            }
             const body = await readJsonBody(req, 8 * 1024);
             const chatId = typeof body.chatId === 'string' ? body.chatId : '';
             const draft = typeof body.draft === 'string' ? body.draft : '';
@@ -1394,8 +1560,9 @@ export class ThreemaCoreServer {
                 return;
             }
             const page = await this._messageCache.getPage(chatId, { limit: 12 });
+            if (res.destroyed || res.writableEnded) return;
             const abort = new AbortController();
-            req.once('close', () => {
+            res.once('close', () => {
                 if (!res.writableEnded) abort.abort();
             });
 
@@ -1406,23 +1573,59 @@ export class ThreemaCoreServer {
             });
             res.flushHeaders?.();
 
-            const result = await this._localPredict.predictStream({
-                messages: page.messages,
-                draft,
-                signal: abort.signal,
-                onPartial: (partial) => {
-                    if (res.writableEnded || abort.signal.aborted) return;
-                    res.write(
-                        `data: ${JSON.stringify({
-                            suffix: partial.suffix,
-                            partial: true,
-                            mode: partial.mode,
-                            source: 'local',
-                            model: partial.model,
-                        })}\n\n`,
-                    );
-                },
-            });
+            let streamSource: 'fast-api' | 'local' = 'local';
+            let result: {
+                readonly suffix: string;
+                readonly mode: 'reply' | 'continue';
+                readonly model: string;
+                readonly latencyMs: number;
+            } | null = null;
+
+            let usedHealthyFastApi = false;
+            if (this._fastPredict.getStatus().available) {
+                result = await this._fastPredict.predictStream({
+                    messages: page.messages,
+                    draft,
+                    signal: abort.signal,
+                    onPartial: (partial) => {
+                        if (res.writableEnded || abort.signal.aborted) return;
+                        res.write(
+                            `data: ${JSON.stringify({
+                                suffix: partial.suffix,
+                                partial: true,
+                                mode: partial.mode,
+                                source: 'fast-api',
+                                model: partial.model,
+                            })}\n\n`,
+                        );
+                    },
+                });
+                if (result) {
+                    streamSource = 'fast-api';
+                }
+                usedHealthyFastApi = this._fastPredict.getStatus().available;
+            }
+
+            if (!result && !usedHealthyFastApi && !res.writableEnded && !abort.signal.aborted) {
+                result = await this._localPredict.predictStream({
+                    messages: page.messages,
+                    draft,
+                    signal: abort.signal,
+                    onPartial: (partial) => {
+                        if (res.writableEnded || abort.signal.aborted) return;
+                        res.write(
+                            `data: ${JSON.stringify({
+                                suffix: partial.suffix,
+                                partial: true,
+                                mode: partial.mode,
+                                source: 'local',
+                                model: partial.model,
+                            })}\n\n`,
+                        );
+                    },
+                });
+                streamSource = 'local';
+            }
             if (!res.writableEnded) {
                 res.write(
                     `data: ${JSON.stringify(
@@ -1431,7 +1634,7 @@ export class ThreemaCoreServer {
                                   suffix: result.suffix,
                                   choices: result.mode === 'reply' ? [result.suffix] : undefined,
                                   mode: result.mode,
-                                  source: 'local',
+                                  source: streamSource,
                                   model: result.model,
                                   latencyMs: result.latencyMs,
                                   done: true,
@@ -1673,6 +1876,22 @@ export class ThreemaCoreServer {
             return;
         }
 
+        // GET /v1/starred-messages (webgui-only list of starred messages, optionally filtered by chatId)
+        if (method === 'GET' && pathname === '/v1/starred-messages') {
+            if (principal.scope !== 'webgui') {
+                sendJson(res, 403, { error: { code: 'FORBIDDEN', message: 'Starred messages require webgui scope' } });
+                return;
+            }
+            const rawChatId = url.searchParams.get('chatId');
+            if (rawChatId !== null && rawChatId.length > 0 && !isValidChatId(rawChatId)) {
+                sendJson(res, 400, { error: { code: 'INVALID_CHAT_ID', message: 'Malformed chatId' } });
+                return;
+            }
+            const starred = this._meta.listStarredMessages(rawChatId && rawChatId.length > 0 ? rawChatId : undefined);
+            sendCompressedJson(req, res, 200, { starred });
+            return;
+        }
+
         // DELETE /v1/conversations/:chatId (webgui-only delete conversation history & hide)
         const deleteConvMatch = /^\/v1\/conversations\/([^/]+)$/.exec(pathname);
         if (method === 'DELETE' && deleteConvMatch) {
@@ -1695,6 +1914,8 @@ export class ThreemaCoreServer {
                 return;
             }
             this._messageCache.invalidate(chatId);
+            const starClearedEv = this._meta.removeStarredForChat(chatId);
+            if (starClearedEv) this._broadcastEvent(starClearedEv);
             sendJson(res, 200, { ok: true, chatId });
             return;
         }
@@ -1729,7 +1950,7 @@ export class ThreemaCoreServer {
 
         // Conversation sub-routes: /v1/conversations/:chatId/...
         const convMatch =
-            /^\/v1\/conversations\/([^/]+)\/(details|messages|files|polls|read|avatar|pin|archive|clear|typing|contact|group)(?:\/([^/]+)(?:\/(media|retry|reactions|forward|poll-vote|poll-close))?)?$/.exec(
+            /^\/v1\/conversations\/([^/]+)\/(details|messages|files|polls|read|avatar|pin|archive|clear|typing|contact|group)(?:\/([^/]+)(?:\/(media|retry|reactions|forward|star|poll-vote|poll-close))?)?$/.exec(
                 pathname,
             );
         if (convMatch) {
@@ -2000,14 +2221,17 @@ export class ThreemaCoreServer {
                     return;
                 }
                 const buf = Buffer.from(media.bytes);
+                const forceDownload = url.searchParams.get('download') === '1';
+                const contentDisposition = buildContentDisposition(
+                    forceDownload ? 'attachment' : 'inline',
+                    media.fileName,
+                );
                 res.writeHead(200, {
                     'content-type': media.mediaType || 'application/octet-stream',
                     'content-length': buf.length,
                     'cache-control': 'private, no-store',
                     'x-content-type-options': 'nosniff',
-                    ...(media.fileName
-                        ? { 'content-disposition': `inline; filename="${media.fileName.replace(/["\\\r\n]/g, '_')}"` }
-                        : {}),
+                    ...(contentDisposition ? { 'content-disposition': contentDisposition } : {}),
                 });
                 res.end(buf);
                 return;
@@ -2208,6 +2432,8 @@ export class ThreemaCoreServer {
                     } else {
                         this._messageCache.invalidate(chatId);
                     }
+                    const starRemEv = this._meta.removeStarredMessage(chatId, mediaMsgId);
+                    if (starRemEv) this._broadcastEvent(starRemEv);
                     sendJson(res, 200, { ok: true, chatId, messageId: mediaMsgId, scope: scopeParam });
                 } catch (err) {
                     const msg = err instanceof Error ? err.message : String(err);
@@ -2269,6 +2495,47 @@ export class ThreemaCoreServer {
                     const msg = err instanceof Error ? err.message : String(err);
                     sendJson(res, 502, { error: { code: 'FORWARD_FAILED', message: `Forward failed: ${msg}` } });
                 }
+                return;
+            }
+
+            // POST /v1/conversations/:chatId/messages/:messageId/star (webgui-only toggle/set starred state)
+            if (method === 'POST' && subAction === 'messages' && mediaMsgId !== undefined && msgSubAction === 'star') {
+                if (principal.scope !== 'webgui') {
+                    sendJson(res, 403, { error: { code: 'FORBIDDEN', message: 'Starring messages requires webgui scope' } });
+                    return;
+                }
+                if (!isValidMessageId(mediaMsgId)) {
+                    sendJson(res, 400, { error: { code: 'INVALID_MESSAGE_ID', message: 'Malformed messageId' } });
+                    return;
+                }
+                if (!conv) {
+                    sendJson(res, 404, { error: { code: 'CONVERSATION_NOT_FOUND', message: 'Conversation not found' } });
+                    return;
+                }
+                const body = await readJsonBody(req, 8192);
+                if (body.starred !== undefined && typeof body.starred !== 'boolean') {
+                    sendJson(res, 400, { error: { code: 'INVALID_STARRED', message: 'starred must be boolean when provided' } });
+                    return;
+                }
+                const senderName = typeof body.senderName === 'string' ? body.senderName : undefined;
+                const textPreview = typeof body.textPreview === 'string' ? body.textPreview : undefined;
+                const messageCreatedAt = typeof body.messageCreatedAt === 'string' ? body.messageCreatedAt : undefined;
+                const resStar = this._meta.setMessageStarred({
+                    chatId,
+                    messageId: mediaMsgId,
+                    starred: typeof body.starred === 'boolean' ? body.starred : undefined,
+                    senderName,
+                    textPreview,
+                    messageCreatedAt,
+                });
+                this._broadcastEvent(resStar.event);
+                sendJson(res, 200, {
+                    ok: true,
+                    chatId,
+                    messageId: mediaMsgId,
+                    starred: resStar.starred,
+                    record: resStar.record,
+                });
                 return;
             }
 
@@ -2907,6 +3174,8 @@ export class ThreemaCoreServer {
                     return;
                 }
                 this._messageCache.invalidate(chatId);
+                const starClearedEv = this._meta.removeStarredForChat(chatId);
+                if (starClearedEv) this._broadcastEvent(starClearedEv);
                 sendJson(res, 200, { ok: true, chatId });
                 return;
             }
@@ -3057,6 +3326,8 @@ export class ThreemaCoreServer {
                     return;
                 }
                 this._messageCache.invalidate(chatId);
+                const starClearedEv = this._meta.removeStarredForChat(chatId);
+                if (starClearedEv) this._broadcastEvent(starClearedEv);
                 sendJson(res, 200, { ok: true, chatId });
                 return;
             }

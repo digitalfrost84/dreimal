@@ -246,7 +246,62 @@ Reverse proxy requirements:
 
 ---
 
-## 8. Backup, Recovery & Crash Behavior
+## 8. Optional Text & Reply Prediction (Off by Default)
+
+Prediction is **opt-in and completely disabled by default** on both the daemon (`predict.enabled !== true`) and the WebGUI (`wordPredictEnabled: false`). When disabled, all `/v1/predict/*` endpoints immediately return `{ disabled: true }` without probing local servers or making external API calls.
+
+Dreimal separates prediction into **two distinct modes**:
+
+1. **While-Typing Word & Sentence Completion:**
+   - *Browser-only (no server config needed):* Enabling **Textvervollständigung** in WebGUI Settings activates the built-in client-side WASM n-gram engine (DE+EN prior + personal outbound message learning, 0 ms, offline).
+   - *Server-assisted (optional):* With `predict.enabled: true`, typing continuations can additionally stream from an OpenAI-compatible fast API (`POST /v1/predict/stream`) or blend with a local loopback `llama-server` on `http://127.0.0.1:18821` (`POST /v1/predict/word` / `POST /v1/predict/stream`).
+2. **Empty-Composer Reply Suggestions (Reply Chips):**
+   - Generates up to **3 distinct reply alternatives** when opening a chat with an incoming message and an empty composer (`POST /v1/predict`).
+   - Always requires a server-side backend (`predict.enabled: true`).
+
+### Enabling Server-Side Prediction
+
+**Option A — Any OpenAI-compatible LLM API (powers both Reply Chips and while-typing streaming):**
+
+Any provider offering an OpenAI-compatible `/chat/completions` endpoint works (as long as you have an API key and endpoint URL; non-thinking / low-latency models work best — in practice, **Fireworks `deepseek-v4p1-flash-1017-ultrafast`** delivered the best combination of ~250–400 ms latency and natural chat quality).
+
+Create a `0600` key file (for example `~/.config/dreimal/predict.key`) and add a `predict` block to `~/.config/dreimal/<profile>.json`:
+
+```json
+"predict": {
+  "enabled": true,
+  "baseUrl": "https://api.fireworks.ai/inference/v1",
+  "model": "accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast",
+  "apiKeyFile": "/home/<user>/.config/dreimal/predict.key",
+  "reasoningEffort": "none",
+  "timeoutMs": 4500
+}
+```
+
+**Option B — Local loopback `llama-server` (`http://127.0.0.1:18821`, no cloud API):**
+
+Start a local `llama-server` bound to `127.0.0.1:18821` and opt in via:
+
+```json
+"predict": {
+  "enabled": true
+}
+```
+
+Restart the daemon (`systemctl --user restart dreimal@<profile>.service`), then enable **Settings → Eingabe & Diktat → Textvervollständigung → Ein** in the WebGUI.
+
+Verify server status (no secret is returned):
+
+```bash
+curl -sS -H "Authorization: Bearer $(cat ~/.config/dreimal/webgui.token)" \
+  http://127.0.0.1:18820/v1/predict/status | jq .
+```
+
+To disable server-side prediction again, set `"enabled": false` (or remove the `predict` block) and restart the daemon; switch **Textvervollständigung** to **Aus** in WebGUI Settings to also disable the local browser WASM engine.
+
+---
+
+## 9. Backup, Recovery & Crash Behavior
 
 - **What to back up:** `~/.config/dreimal/` (configs, `.pass` files, STT keys) and `~/.local/share/dreimal/<profile>/` (`keystorage.bin`, `threema.sqlite`, media blobs, `core-meta.sqlite`).
 - **SQLite live backup:** Avoid raw file copies of open WAL databases while the daemon is writing — stop the unit briefly or use SQLite's online backup API.
@@ -254,7 +309,7 @@ Reverse proxy requirements:
 
 ---
 
-## 9. Testing & Verification
+## 10. Testing & Verification
 
 ```bash
 # TypeScript typecheck

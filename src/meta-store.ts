@@ -41,6 +41,15 @@ export interface UiPrefs {
     readonly updatedAtMs: number;
 }
 
+export interface StarredMessageRecord {
+    readonly chatId: string;
+    readonly messageId: string;
+    readonly senderName: string;
+    readonly textPreview: string;
+    readonly messageCreatedAt: string;
+    readonly starredAtMs: number;
+}
+
 export interface AppendEventInput {
     readonly type: string;
     readonly chatId?: string | null;
@@ -118,6 +127,12 @@ interface PreparedStatements {
     readonly trimEvents: StatementSync;
     readonly deleteOldIdem: StatementSync;
     readonly deleteExpiredApprovals: StatementSync;
+    readonly selectStarredAll: StatementSync;
+    readonly selectStarredByChat: StatementSync;
+    readonly selectStarredOne: StatementSync;
+    readonly upsertStarred: StatementSync;
+    readonly deleteStarredOne: StatementSync;
+    readonly deleteStarredByChat: StatementSync;
 }
 
 const AGE_SWEEP_INTERVAL_MS = 60_000;
@@ -209,12 +224,24 @@ export class CoreMetaStore {
                 dictation_cleanup TEXT NOT NULL DEFAULT 'clean',
                 link_preview_enabled INTEGER NOT NULL DEFAULT 1,
                 clean_links_on_paste INTEGER NOT NULL DEFAULT 1,
-                word_predict_enabled INTEGER NOT NULL DEFAULT 1,
+                word_predict_enabled INTEGER NOT NULL DEFAULT 0,
                 word_predict_sensitivity TEXT NOT NULL DEFAULT 'balanced',
                 word_predict_reply_backend TEXT NOT NULL DEFAULT 'agy',
                 revision INTEGER NOT NULL,
                 updated_at_ms INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS starred_messages (
+                chat_id TEXT NOT NULL,
+                message_id TEXT NOT NULL,
+                sender_name TEXT NOT NULL DEFAULT '',
+                text_preview TEXT NOT NULL DEFAULT '',
+                message_created_at TEXT NOT NULL DEFAULT '',
+                starred_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (chat_id, message_id)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_starred_messages_at ON starred_messages (starred_at_ms DESC);
         `);
 
         // Idempotent forward migration for existing core-meta.sqlite databases
@@ -227,7 +254,7 @@ export class CoreMetaStore {
             ['dictation_cleanup', "TEXT NOT NULL DEFAULT 'clean'"],
             ['link_preview_enabled', 'INTEGER NOT NULL DEFAULT 1'],
             ['clean_links_on_paste', 'INTEGER NOT NULL DEFAULT 1'],
-            ['word_predict_enabled', 'INTEGER NOT NULL DEFAULT 1'],
+            ['word_predict_enabled', 'INTEGER NOT NULL DEFAULT 0'],
             ['word_predict_sensitivity', "TEXT NOT NULL DEFAULT 'balanced'"],
             ['word_predict_reply_backend', "TEXT NOT NULL DEFAULT 'agy'"],
         ];
@@ -357,6 +384,35 @@ export class CoreMetaStore {
                 WHERE state IN ('acked', 'unknown') AND updated_at_ms < ?
             `),
             deleteExpiredApprovals: this._db.prepare(`DELETE FROM approvals WHERE expires_at_ms < ?`),
+            selectStarredAll: this._db.prepare(`
+                SELECT chat_id, message_id, sender_name, text_preview, message_created_at, starred_at_ms
+                FROM starred_messages
+                ORDER BY starred_at_ms DESC
+                LIMIT 500
+            `),
+            selectStarredByChat: this._db.prepare(`
+                SELECT chat_id, message_id, sender_name, text_preview, message_created_at, starred_at_ms
+                FROM starred_messages
+                WHERE chat_id = ?
+                ORDER BY starred_at_ms DESC
+                LIMIT 500
+            `),
+            selectStarredOne: this._db.prepare(`
+                SELECT chat_id, message_id, sender_name, text_preview, message_created_at, starred_at_ms
+                FROM starred_messages
+                WHERE chat_id = ? AND message_id = ?
+            `),
+            upsertStarred: this._db.prepare(`
+                INSERT INTO starred_messages (chat_id, message_id, sender_name, text_preview, message_created_at, starred_at_ms)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(chat_id, message_id) DO UPDATE SET
+                  sender_name = CASE WHEN excluded.sender_name <> '' THEN excluded.sender_name ELSE starred_messages.sender_name END,
+                  text_preview = CASE WHEN excluded.text_preview <> '' THEN excluded.text_preview ELSE starred_messages.text_preview END,
+                  message_created_at = CASE WHEN excluded.message_created_at <> '' THEN excluded.message_created_at ELSE starred_messages.message_created_at END,
+                  starred_at_ms = excluded.starred_at_ms
+            `),
+            deleteStarredOne: this._db.prepare(`DELETE FROM starred_messages WHERE chat_id = ? AND message_id = ?`),
+            deleteStarredByChat: this._db.prepare(`DELETE FROM starred_messages WHERE chat_id = ?`),
         };
 
         const countRow = this._stmts.countEvents.get() as { c: number } | undefined;
@@ -634,7 +690,7 @@ export class CoreMetaStore {
                 dictationCleanup: 'clean',
                 linkPreviewEnabled: true,
                 cleanLinksOnPaste: true,
-                wordPredictEnabled: true,
+                wordPredictEnabled: false,
                 wordPredictSensitivity: 'balanced',
                 wordPredictReplyBackend: 'agy',
                 revision: 0,
@@ -733,6 +789,158 @@ export class CoreMetaStore {
             this._pruneInTx(nowMs, false);
             this._db.exec('COMMIT');
             return { prefs: next, event };
+        } catch (err) {
+            this._db.exec('ROLLBACK');
+            throw err;
+        }
+    }
+
+    public listStarredMessages(chatId?: string): StarredMessageRecord[] {
+        const rows = (
+            chatId ? this._stmts.selectStarredByChat.all(chatId) : this._stmts.selectStarredAll.all()
+        ) as Array<{
+            chat_id: string;
+            message_id: string;
+            sender_name: string;
+            text_preview: string;
+            message_created_at: string;
+            starred_at_ms: number;
+        }>;
+        return rows.map((r) => ({
+            chatId: r.chat_id,
+            messageId: r.message_id,
+            senderName: r.sender_name,
+            textPreview: r.text_preview,
+            messageCreatedAt: r.message_created_at,
+            starredAtMs: Number(r.starred_at_ms),
+        }));
+    }
+
+    public setMessageStarred(
+        input: {
+            readonly chatId: string;
+            readonly messageId: string;
+            readonly starred?: boolean;
+            readonly senderName?: string;
+            readonly textPreview?: string;
+            readonly messageCreatedAt?: string;
+        },
+        nowMs: number = Date.now(),
+    ): { readonly starred: boolean; readonly record: StarredMessageRecord | null; readonly event: StoredEvent } {
+        this._db.exec('BEGIN IMMEDIATE');
+        try {
+            const existing = this._stmts.selectStarredOne.get(input.chatId, input.messageId) as
+                | {
+                      chat_id: string;
+                      message_id: string;
+                      sender_name: string;
+                      text_preview: string;
+                      message_created_at: string;
+                      starred_at_ms: number;
+                  }
+                | undefined;
+
+            const nextStarred = typeof input.starred === 'boolean' ? input.starred : existing === undefined;
+            let record: StarredMessageRecord | null = null;
+
+            if (nextStarred) {
+                const senderName = (input.senderName ?? '').trim().slice(0, 120);
+                const textPreview = (input.textPreview ?? '').trim().slice(0, 280);
+                const messageCreatedAt = (input.messageCreatedAt ?? '').trim().slice(0, 64);
+                this._stmts.upsertStarred.run(
+                    input.chatId,
+                    input.messageId,
+                    senderName,
+                    textPreview,
+                    messageCreatedAt,
+                    nowMs,
+                );
+                const saved = this._stmts.selectStarredOne.get(input.chatId, input.messageId) as {
+                    chat_id: string;
+                    message_id: string;
+                    sender_name: string;
+                    text_preview: string;
+                    message_created_at: string;
+                    starred_at_ms: number;
+                };
+                record = {
+                    chatId: saved.chat_id,
+                    messageId: saved.message_id,
+                    senderName: saved.sender_name,
+                    textPreview: saved.text_preview,
+                    messageCreatedAt: saved.message_created_at,
+                    starredAtMs: Number(saved.starred_at_ms),
+                };
+            } else {
+                this._stmts.deleteStarredOne.run(input.chatId, input.messageId);
+            }
+
+            const event = this._insertEventInTx(
+                {
+                    type: 'message.star.updated',
+                    chatId: input.chatId,
+                    payload: {
+                        chatId: input.chatId,
+                        messageId: input.messageId,
+                        starred: nextStarred,
+                        ...(record ? { record } : {}),
+                    },
+                },
+                nowMs,
+            );
+            this._pruneInTx(nowMs, false);
+            this._db.exec('COMMIT');
+            return { starred: nextStarred, record, event };
+        } catch (err) {
+            this._db.exec('ROLLBACK');
+            throw err;
+        }
+    }
+
+    public removeStarredMessage(chatId: string, messageId: string, nowMs: number = Date.now()): StoredEvent | null {
+        this._db.exec('BEGIN IMMEDIATE');
+        try {
+            const info = this._stmts.deleteStarredOne.run(chatId, messageId);
+            if (Number(info.changes) === 0) {
+                this._db.exec('COMMIT');
+                return null;
+            }
+            const event = this._insertEventInTx(
+                {
+                    type: 'message.star.updated',
+                    chatId,
+                    payload: { chatId, messageId, starred: false },
+                },
+                nowMs,
+            );
+            this._pruneInTx(nowMs, false);
+            this._db.exec('COMMIT');
+            return event;
+        } catch (err) {
+            this._db.exec('ROLLBACK');
+            throw err;
+        }
+    }
+
+    public removeStarredForChat(chatId: string, nowMs: number = Date.now()): StoredEvent | null {
+        this._db.exec('BEGIN IMMEDIATE');
+        try {
+            const info = this._stmts.deleteStarredByChat.run(chatId);
+            if (Number(info.changes) === 0) {
+                this._db.exec('COMMIT');
+                return null;
+            }
+            const event = this._insertEventInTx(
+                {
+                    type: 'message.star.updated',
+                    chatId,
+                    payload: { chatId, clearedAll: true },
+                },
+                nowMs,
+            );
+            this._pruneInTx(nowMs, false);
+            this._db.exec('COMMIT');
+            return event;
         } catch (err) {
             this._db.exec('ROLLBACK');
             throw err;

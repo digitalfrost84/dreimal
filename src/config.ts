@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import type { AuthConfig, ProfileKind, TokenConfigRecord } from './auth.ts';
+import type { FastPredictConfig } from './fast-predict.ts';
 import type { DictationConfig } from './stt/types.ts';
 
 export interface DaemonConfig {
@@ -19,6 +20,7 @@ export interface DaemonConfig {
     readonly logLevel: 'debug' | 'info' | 'warn' | 'error';
     readonly tokens: readonly TokenConfigRecord[];
     readonly dictation?: DictationConfig;
+    readonly predict?: FastPredictConfig;
 }
 
 function assertPrivateFileMode(filePath: string, label: string): void {
@@ -73,6 +75,7 @@ export function loadDaemonConfig(configPath: string): { readonly config: DaemonC
     const webDir = raw.webDir ? path.resolve(raw.webDir) : undefined;
     const configDir = path.dirname(resolvedConfig);
     const dictation = normalizeDictationConfig(raw.dictation, configDir);
+    const predict = normalizePredictConfig(raw.predict, configDir);
 
     const config: DaemonConfig = {
         profile: raw.profile,
@@ -89,6 +92,7 @@ export function loadDaemonConfig(configPath: string): { readonly config: DaemonC
         logLevel: raw.logLevel ?? 'warn',
         tokens: raw.tokens,
         ...(dictation ? { dictation } : {}),
+        ...(predict ? { predict } : {}),
     };
 
     return { config, password };
@@ -132,6 +136,23 @@ function normalizeDictationConfig(
     return {
         ...raw,
         ...(providers ? { providers } : {}),
+    };
+}
+
+function normalizePredictConfig(
+    raw: FastPredictConfig | undefined,
+    baseDir: string,
+): FastPredictConfig | undefined {
+    if (!raw || typeof raw !== 'object') {
+        return undefined;
+    }
+    const apiKeyFile =
+        typeof raw.apiKeyFile === 'string' && raw.apiKeyFile.trim().length > 0
+            ? path.resolve(baseDir, raw.apiKeyFile.trim())
+            : undefined;
+    return {
+        ...raw,
+        ...(apiKeyFile ? { apiKeyFile } : {}),
     };
 }
 

@@ -58,6 +58,9 @@ pub fn open_chat_window(app: &AppHandle, chat_id: Option<&str>) -> Result<(), St
     .min_inner_size(420.0, 480.0)
     .resizable(true)
     .visible(true)
+    // Disable Tauri/wry's native OLE drop interceptor so WebView2 keeps AllowExternalDrop=true
+    // and delivers Windows Explorer file drops directly to the WebGUI's HTML5 drag/drop handlers.
+    .disable_drag_drop_handler()
     .initialization_script(
         "window.__THREEMA_DESKTOP__ = Object.freeze({ platform: 'windows', nativeNotifications: true });",
     )

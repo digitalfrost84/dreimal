@@ -2,11 +2,13 @@
 // Strictly caches ONLY public static app-shell assets — NEVER /v1/*, /auth/*, or private media.
 
 const CACHE_PREFIX = 'dreimal-shell-';
-const CACHE_NAME = `${CACHE_PREFIX}v3`;
+const CACHE_NAME = `${CACHE_PREFIX}v6`;
 
 const SHELL_PATHS = new Set([
   '/',
   '/index.html',
+  '/share',
+  '/share/',
   '/tokens.css',
   '/app.css',
   '/app.js',
@@ -27,6 +29,7 @@ const SHELL_PATHS = new Set([
   '/text-format.js',
   '/clean-links.js',
   '/clean-urls-rules.js',
+  '/share-target.js',
   '/doodle.svg',
   '/doodle-dark.svg',
   '/favicon.svg',
@@ -59,26 +62,27 @@ function isCacheableShellPath(pathname) {
 
 const PRECACHE_URLS = [
   '/',
-  '/tokens.css?v=15',
-  '/app.css?v=32',
-  '/app.js?v=38',
+  '/tokens.css?v=16',
+  '/app.css?v=38',
+  '/app.js?v=55',
   '/session-boot.js?v=1',
   '/message-history.js?v=1',
-  '/message-actions.js?v=4',
-  '/media-composer.js?v=1',
-  '/chat-actions.js?v=3',
-  '/manage-dialogs.js?v=2',
+  '/message-actions.js?v=6',
+  '/media-composer.js?v=3',
+  '/chat-actions.js?v=4',
+  '/manage-dialogs.js?v=3',
   '/dictation.js?v=11',
   '/dictation-worklet.js?v=11',
-  '/word-predict.js?v=5',
-  '/word-predict-prose.js?v=1',
-  '/word-predict-worker.js?v=2',
+  '/word-predict.js?v=15',
+  '/word-predict-prose.js?v=3',
+  '/word-predict-worker.js?v=3',
   '/theme-init.js?v=15',
   '/emojis.js?v=8',
-  '/emoji-render.js?v=14',
+  '/emoji-render.js?v=15',
   '/text-format.js?v=1',
   '/clean-links.js?v=1',
   '/clean-urls-rules.js?v=1',
+  '/share-target.js?v=1',
   '/doodle.svg',
   '/doodle-dark.svg',
   '/favicon.svg',
@@ -190,16 +194,22 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Never persist /share?... requests (which contain private shared URLs/text in the query string)
+  // into Cache Storage; fall back to cached `/` shell on offline/5xx.
+  const isShareRoute = url.pathname === '/share' || url.pathname === '/share/';
+
   // Network-first so server updates take effect immediately; fall back to cached shell
   // both when offline AND on 5xx gateway errors (e.g. 502 while daemon restarts), so
   // session-boot.js can display #boot-view and auto-recover instead of Chrome's raw 502 page.
   async function matchShellCache() {
     const cache = await caches.open(CACHE_NAME);
-    const exact = await cache.match(request);
-    if (exact) return exact;
-    const byPath = await cache.match(request, { ignoreSearch: true });
-    if (byPath) return byPath;
-    if (request.mode === 'navigate') {
+    if (!isShareRoute) {
+      const exact = await cache.match(request);
+      if (exact) return exact;
+      const byPath = await cache.match(request, { ignoreSearch: true });
+      if (byPath) return byPath;
+    }
+    if (request.mode === 'navigate' || isShareRoute) {
       const targetRoot = '/';
       const root = await cache.match(targetRoot, { ignoreSearch: true });
       if (root) return root;
@@ -215,7 +225,7 @@ self.addEventListener('fetch', (event) => {
           if (fallback) return fallback;
           return response;
         }
-        if (isCacheableShellResponse(response)) {
+        if (!isShareRoute && isCacheableShellResponse(response)) {
           const clone = response.clone();
           event.waitUntil(
             caches

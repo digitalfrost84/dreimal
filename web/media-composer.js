@@ -3,7 +3,7 @@
 // Follows modern-web-guidance: <audio controls loading="lazy">, <video controls loading="lazy" width height>,
 // <dialog closedby="any"> (+ backdrop click fallback).
 
-import { setEmojifiedText } from './emoji-render.js';
+import { createEmojiImg, setEmojifiedText } from './emoji-render.js';
 
 const MENTION_TOKEN_RE = /@\[([A-Z0-9*][A-Z0-9]{7}|@{8})\]/g;
 
@@ -18,6 +18,7 @@ export function formatDuration(seconds) {
 export function buildInlineMediaElement(chatId, msg, mediaUrl, onOpenLightbox) {
   const file = msg.file;
   if (!file) return null;
+  const downloadUrl = `${mediaUrl}${mediaUrl.includes('?') ? '&' : '?'}download=1`;
 
   if (file.type === 'image') {
     const isSticker = file.renderingType === 'sticker';
@@ -50,10 +51,10 @@ export function buildInlineMediaElement(chatId, msg, mediaUrl, onOpenLightbox) {
     const durStr = formatDuration(file.duration);
     const sizeKb = Math.max(1, Math.round((file.sizeInBytes || 0) / 1024));
     const label = document.createElement('span');
-    label.textContent = durStr ? `🎤 ${durStr} · ${sizeKb} KB` : `🎤 ${file.name || 'Audio'} · ${sizeKb} KB`;
+    setEmojifiedText(label, durStr ? `🎤 ${durStr} · ${sizeKb} KB` : `🎤 ${file.name || 'Audio'} · ${sizeKb} KB`);
     const dl = document.createElement('a');
     dl.className = 'bubble-media-dl';
-    dl.href = mediaUrl;
+    dl.href = downloadUrl;
     dl.download = file.name || 'audio';
     dl.textContent = 'Speichern';
     meta.append(label, dl);
@@ -84,10 +85,10 @@ export function buildInlineMediaElement(chatId, msg, mediaUrl, onOpenLightbox) {
       ? `${(file.sizeInBytes / (1024 * 1024)).toFixed(1)} MB`
       : `${Math.max(1, Math.round((file.sizeInBytes || 0) / 1024))} KB`;
     const label = document.createElement('span');
-    label.textContent = durStr ? `🎬 ${durStr} · ${sizeMb}` : `🎬 ${file.name || 'Video'} · ${sizeMb}`;
+    setEmojifiedText(label, durStr ? `🎬 ${durStr} · ${sizeMb}` : `🎬 ${file.name || 'Video'} · ${sizeMb}`);
     const dl = document.createElement('a');
     dl.className = 'bubble-media-dl';
-    dl.href = mediaUrl;
+    dl.href = downloadUrl;
     dl.download = file.name || 'video';
     dl.textContent = 'Speichern';
     meta.append(label, dl);
@@ -98,11 +99,13 @@ export function buildInlineMediaElement(chatId, msg, mediaUrl, onOpenLightbox) {
 
   const link = document.createElement('a');
   link.className = 'bubble-file-link';
-  link.href = mediaUrl;
-  link.target = '_blank';
-  link.rel = 'noopener noreferrer';
+  link.href = downloadUrl;
+  link.download = file.name || 'attachment';
   const sizeKb = Math.max(1, Math.round((file.sizeInBytes || 0) / 1024));
-  link.textContent = `📎 ${file.name || file.type} (${sizeKb} KB)`;
+  const icon = createEmojiImg('📎');
+  const nameSpan = document.createElement('span');
+  setEmojifiedText(nameSpan, `${file.name || file.type} (${sizeKb} KB)`);
+  link.append(icon, nameSpan);
   return link;
 }
 

@@ -155,3 +155,23 @@ export function setEmojifiedText(el, text, { large = false } = {}) {
   appendEmojifiedText(frag, text, { large });
   el.replaceChildren(frag);
 }
+
+/**
+ * Extract plain Unicode text from an element that may contain Twemoji <img class="em"> nodes.
+ */
+export function readEmojifiedText(el) {
+  if (!el) return '';
+  let out = '';
+  for (const node of el.childNodes) {
+    if (node.nodeType === 3) {
+      out += node.nodeValue || '';
+    } else if (node.nodeType === 1) {
+      if (node.tagName === 'IMG' && node.classList.contains('em')) {
+        out += node.getAttribute('alt') || '';
+      } else {
+        out += readEmojifiedText(node);
+      }
+    }
+  }
+  return out;
+}

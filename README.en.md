@@ -41,7 +41,8 @@ See **[docs/WEBGUI.md](docs/WEBGUI.md)** for the full theme, font, dictation, an
 - **Own your keys & data:** Each Threema identity runs on your own server or PC — your keys and encrypted database stay on disk and never enter a browser.
 - **Fast web & phone app:** Works right in any browser and can be added to your Android or iPhone home screen like a regular app (no app store needed). Instant chat switching, queues outgoing messages if you briefly lose signal, and loads zero third-party assets.
 - **Crafted typography & themes:** **11 Light & Dark themes** (including a high-contrast theme for bright sunlight) and **18 self-hosted fonts** with balanced sizing and comfortable dark-mode reading — synced live across devices while text size stays device-local.
-- **Everyday Threema 2.0 essentials:** Replies, reactions, editing, forwarding, polls, `@mentions`, voice notes, rich link previews, automatic tracking-link cleanup on paste, and optional speech-to-text dictation.
+- **Everyday Threema 2.0 essentials:** Replies, reactions, editing, forwarding, polls, `@mentions`, voice notes, and optional speech-to-text dictation — plus paste helpers that automatically strip tracking parameters and attach SSRF-hardened link previews (title and short description as formatted text, including YouTube timestamp chapter/caption context and X posts) right in the composer.
+- **Optional text & reply prediction (off by default):** Supports two separate opt-in modes — while-typing word/sentence completion (offline browser WASM n-gram or server LLM) and up to 3 context-aware reply chips in an empty composer ([setup guide](docs/WEBGUI.md#5-optional-text--reply-prediction-off-by-default)).
 - **Lightweight Windows desktop app:** Optional [Windows client](desktop/README.md) with native tray notifications that drops to **~5–15 MB RAM** when idle in the tray.
 - **Optional OpenClaw integration:** Bundle-ready [`openclaw-dreimal`](packages/openclaw-dreimal/README.md) channel plugin for AI bots or allowlisted personal assistance — completely optional.
 
@@ -92,9 +93,9 @@ All deep dives live in dedicated guides so this page stays readable:
 
 | Guide | What's inside |
 |---|---|
-| **[Web App, Themes, Fonts & Dictation](docs/WEBGUI.md)** | Full gallery, all 11 themes & 18 fonts, typography & dark-mode ergonomics, Clean Links on Paste, and dictation |
+| **[Web App, Themes, Fonts & Dictation](docs/WEBGUI.md)** | Full gallery, all 11 themes & 18 fonts, typography & dark-mode ergonomics, automatic link previews, Clean Links on Paste, dictation, and optional text/reply prediction (off by default) |
 | **[Architecture & Security Design](docs/ARCHITECTURE.md)** | Isolation boundaries, TLS SPKI pinning, idempotency, auth scopes, browser hardening, caching, and repository layout |
-| **[Configuration & Operations](docs/OPERATIONS.md)** | Full config schema, `0600` permissions, `systemd`, HTTPS reverse proxy, STT providers, backups, and test commands |
+| **[Configuration & Operations](docs/OPERATIONS.md)** | Full config schema, `0600` permissions, `systemd`, HTTPS reverse proxy, STT providers, optional prediction setup, backups, and test commands |
 | **[HTTP & WebSocket API](docs/API.md)** | Auth scopes, idempotency contract, `/auth/*` & `/v1/*` endpoints, and live event streams |
 | **[Windows Desktop Client](desktop/README.md)** | Tauri v2 remote & local sidecar modes, tray architecture, Credential Manager, and build steps |
 | **[OpenClaw Channel Plugin](packages/openclaw-dreimal/README.md)** | Dedicated `bot` vs. allowlisted `assist` setup, full `openclaw.json` config, and formatting |

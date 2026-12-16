@@ -240,7 +240,9 @@ export function createChatActionsController({
       btn.className = 'msg-menu-item' + (danger ? ' is-danger' : '');
       btn.dataset.chatAction = action;
       if (!('focusGroup' in HTMLElement.prototype)) btn.setAttribute('role', 'menuitem');
-      btn.textContent = label;
+      const span = document.createElement('span');
+      setEmojifiedText(span, label);
+      btn.appendChild(span);
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
         onClick();

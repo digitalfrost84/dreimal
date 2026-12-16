@@ -268,15 +268,17 @@ export function extractWordCompletionQuery(text, caret, cache = new ProseMaskCac
 
   const match = WORD_SUFFIX.exec(line.slice(0, col));
   if (!match) {
-    // Trailing single space immediately after a prose word -> allow 0-ms WASM bigram next-word lookup.
-    if (col >= 3 && line[col - 1] === ' ' && /[\p{L}\p{M}]$/u.test(line.slice(0, col - 1))) {
-      const maskedLine = maskNonProse(line);
-      const prevMatch = WORD_SUFFIX.exec(line.slice(0, col - 1));
+    // Trailing single space immediately after a prose word (optionally followed by punctuation) -> allow next-word lookup.
+    if (col >= 3 && line[col - 1] === ' ' && /[\p{L}\p{M}.,!?;:]$/u.test(line.slice(0, col - 1))) {
+      const beforeSpace = line.slice(0, col - 1).replace(/[.,!?;:]+$/u, '');
+      const prevMatch = WORD_SUFFIX.exec(beforeSpace);
       if (prevMatch) {
-        const prevStart = col - 1 - prevMatch[0].length;
-        if (isProseWord(line, maskedLine, prevStart, col - 1)) {
+        const prevEnd = beforeSpace.length;
+        const prevStart = prevEnd - prevMatch[0].length;
+        const maskedLine = maskNonProse(line);
+        if (isProseWord(line, maskedLine, prevStart, prevEnd)) {
           const fullMask = cache.mask(text);
-          if (fullMask.slice(lineStart + prevStart, caret - 1).trim().length > 0) {
+          if (fullMask.slice(lineStart + prevStart, lineStart + prevEnd).trim().length > 0) {
             return {
               before: cappedBefore(text, caret),
               prefix: '',

@@ -169,10 +169,14 @@ When an `assist` token sends to a chat outside its `sendAllowlist`, passing `app
 
 | Method | Path | Body / Response | Description |
 |---|---|---|---|
-| `GET` | `/v1/ui-prefs` | Returns `{ theme, colorScheme, font, linkPreviewEnabled, cleanLinksOnPaste, …, revision, updatedAtMs }` | Reads synced UI appearance & composer preferences from `core-meta.sqlite`. |
-| `PATCH` | `/v1/ui-prefs` | Body: `{ theme?, colorScheme?, font?, linkPreviewEnabled?, cleanLinksOnPaste?, … }` | Persists updated prefs and broadcasts a `webgui`-only `ui.prefs.updated` event on `/v1/events`. |
+| `GET` | `/v1/ui-prefs` | Returns `{ theme, colorScheme, font, linkPreviewEnabled, cleanLinksOnPaste, wordPredictEnabled, …, revision, updatedAtMs }` | Reads synced UI appearance & composer preferences from `core-meta.sqlite` (`wordPredictEnabled` defaults to `false`). |
+| `PATCH` | `/v1/ui-prefs` | Body: `{ theme?, colorScheme?, font?, linkPreviewEnabled?, cleanLinksOnPaste?, wordPredictEnabled?, wordPredictSensitivity?, … }` | Persists updated prefs and broadcasts a `webgui`-only `ui.prefs.updated` event on `/v1/events`. |
 | `POST` | `/v1/link-preview` | Body: `{ url }` → `{ found, preview? }` | SSRF-hardened metadata lookup (YouTube, X, general web OpenGraph/HTML) returning formatted preview text. |
 | `GET` | `/v1/dictation/status` | Returns `{ enabled, defaultProvider, defaultLanguage, defaultCleanup, providers, audio, activeSessions, maxConcurrentSessions }` | Secret-free STT dictation readiness, provider circuit states, and audio contract (`pcm_s16le`, 16 kHz, mono). |
+| `GET` | `/v1/predict/status` | Returns `{ available, disabled?, fastApi, wordBase, … }` | Secret-free status of optional server-side prediction backends (returns `{ available: false, disabled: true }` by default unless `predict.enabled: true`). |
+| `POST` | `/v1/predict` | Body: `{ chatId, draft }` → `{ choices?, suffix?, disabled? }` | Optional empty-composer reply suggestions (up to 3 choices) or continuation (`webgui` scope only; disabled by default). |
+| `POST` | `/v1/predict/word` | Body: `{ chatId, before, prefix }` → `{ suffix, confidence?, disabled? }` | Optional single-word completion via local loopback base model (`webgui` scope only; disabled by default). |
+| `POST` | `/v1/predict/stream` | Body: `{ chatId, draft }` → `text/event-stream` (or `{ suffix: null, disabled: true }`) | Optional while-typing streaming continuation over SSE (`webgui` scope only; disabled by default). |
 
 ---
 

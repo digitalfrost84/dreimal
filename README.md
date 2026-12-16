@@ -26,7 +26,7 @@
 
 Ein Messenger begleitet den Tag; umso weniger darf er sich aufdrängen. Dreimal trennt deshalb streng zwischen dem, was vertraulich bleibt, und dem, was auf dem Bildschirm erscheint: Jede Threema-ID läuft abgesondert als eigener Node.js-24-Daemon auf eigener Hardware. Schlüssel und verschlüsselte Datenbank verbleiben dauerhaft auf der Platte und gelangen nie in einen Browser.
 
-Die Oberfläche selbst verzichtet auf Ballast — kein Electron, keine Fremdserver für Schriften oder Emojis, kein App-Store-Zwang. Sie öffnet sich in jedem Browser und lässt sich auf Android wie iOS unmittelbar auf den Startbildschirm legen. Im Betrieb bietet sie den vollen Threema-2.0-Funktionsumfang (Zitate, Reaktionen, nachträgliches Bearbeiten, Weiterleiten, Umfragen, `@mentions`, Sprachnachrichten, Link-Vorschauen, selbsttätiges Entfernen von Tracking-Parametern beim Einfügen von Links sowie wahlweises Sprachdiktat).
+Die Oberfläche selbst verzichtet auf Ballast — kein Electron, keine Fremdserver für Schriften oder Emojis, kein App-Store-Zwang. Sie öffnet sich in jedem Browser und lässt sich auf Android wie iOS unmittelbar auf den Startbildschirm legen. Im Betrieb bietet sie den vollen Threema-2.0-Funktionsumfang (Zitate, Reaktionen, nachträgliches Bearbeiten, Weiterleiten, Umfragen, `@mentions`, Sprachnachrichten sowie wahlweises Sprachdiktat). Beim Einfügen von Links entfernt sie Tracking-Parameter selbsttätig und ergänzt auf Wunsch automatisch eine Link-Vorschau aus Titel und Kurzbeschreibung direkt als Text in der Nachricht — inklusive Kapitel- und Untertitel-Kontext bei YouTube-Zeitstempeln sowie X-Beiträgen. Optional (standardmäßig komplett ausgeschaltet) stehen zudem zwei getrennte Vorhersage-Arten bereit: Wort-/Satzvervollständigung beim Tippen (lokal per Browser-WASM oder mit Server-LLM) sowie bis zu drei kontextbezogene Antwort-Chips im leeren Eingabefeld ([Einrichtung](docs/WEBGUI.md#5-optional-text--reply-prediction-off-by-default)).
 
 Besonderes Augenmerk gilt der Lesbarkeit: 11 Hell- und Dunkel-Themes (darunter eine hochkontrastige Fassung für direktes Sonnenlicht) und 18 lokal eingebundene Schriften wahren über alle Schnitte hinweg ein ruhiges, ausgeglichenes Schriftbild — auch im Dark Mode. Gestaltung und Schriftart gleichen sich selbsttätig zwischen allen Geräten ab; allein die Schriftgröße bleibt an das jeweilige Gerät gebunden.
 
@@ -91,9 +91,9 @@ Weiterführende Unterlagen sind nach Sachgebieten getrennt *(derzeit auf Englisc
 
 | Dokument | Gegenstand |
 |---|---|
-| **[Web-Oberfläche, Themes, Schriften & Diktat](docs/WEBGUI.md)** | Vollständige Galerie, alle 11 Themes und 18 Schriften, Typografie im Dark Mode, Link-Bereinigung und Sprachdiktat |
+| **[Web-Oberfläche, Themes, Schriften & Diktat](docs/WEBGUI.md)** | Vollständige Galerie, alle 11 Themes und 18 Schriften, Typografie im Dark Mode, automatische Link-Vorschauen, Link-Bereinigung, Sprachdiktat sowie optionale Text- & Antwort-Vorhersage (standardmäßig aus) |
 | **[Architektur & Sicherheitsmodell](docs/ARCHITECTURE.md)** | System-Übersicht, Isolationsgrenzen, TLS-SPKI-Pinning, Idempotenz, Token-Scopes, Browser-Härtung und Projektstruktur |
-| **[Konfiguration & Betrieb](docs/OPERATIONS.md)** | Erstmaliger Bau des Runtime-Bundles, Konfigurationsschema, `0600`-Rechte, `systemd`, HTTPS-Proxy, STT-Anbieter, Backups und Tests |
+| **[Konfiguration & Betrieb](docs/OPERATIONS.md)** | Erstmaliger Bau des Runtime-Bundles, Konfigurationsschema, `0600`-Rechte, `systemd`, HTTPS-Proxy, STT-Anbieter, optionale Prediction-Anbindung, Backups und Tests |
 | **[HTTP- & WebSocket-API](docs/API.md)** | Token-Scopes, Idempotenz-Vertrag, `/auth/*`- und `/v1/*`-Endpunkte sowie Event-Streams |
 | **[Windows-Desktop-Client](desktop/README.md)** | Tauri-v2-Remote- und Local-Betrieb, Tray-Verhalten, Windows Credential Manager und Build-Anleitung |
 | **[OpenClaw-Channel-Plugin](packages/openclaw-dreimal/README.md)** | `bot`- und `assist`-Betrieb, `openclaw.json`-Referenz und Nachrichtenformatierung |

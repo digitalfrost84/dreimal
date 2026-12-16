@@ -1,0 +1,16 @@
+Twemoji Color Fonts (self-hosted in Dreimal)
+
+1. twemoji-colr.woff2 (COLRv1, Twemoji 17.0.3)
+   Source: https://github.com/TCOTC/twemoji-colr (v17.0.3)
+   Code / Font build license: MIT License
+   Copyright (c) 2022–present Jason Sofonia & Justine De Caires
+   Copyright (c) 2014–2021 Twitter
+
+2. twemoji-colrv0.woff2 (COLRv0 Safari/WebKit fallback, Twemoji 15.0.3)
+   Source: https://github.com/mrdrogdrog/twemoji-color-font (npm twemoji-colr-font 15.0.3)
+   Font Software license: SIL Open Font License (OFL) Version 1.1
+
+3. Visual Design (Twemoji Artwork)
+   Graphics licensed under Creative Commons Attribution 4.0 International (CC BY 4.0)
+   https://creativecommons.org/licenses/by/4.0/
+   Original artwork by Twitter, Inc. and contributors; maintained by jdecked/twemoji.

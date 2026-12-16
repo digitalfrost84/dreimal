@@ -2,6 +2,16 @@
 
 All notable changes to **Dreimal** are documented in this file.
 
+## [Unreleased]
+
+### Added & Improved
+- **Android Web Share Target (`/share`):** Share links and text from any Android app directly into a chosen Dreimal chat.
+- **Mobile Touch Long-Press, Share Via & Star Message:** Reliable touch long-press action sheet with message bookmarking (*Star Message*) and native OS *Share Via* forwarding.
+- **Unified Twemoji Rendering:** Consistent self-hosted Twemoji presentation across composer, chat bubbles, previews, and UI with automated consistency tests.
+- **Unified Contact & Group Info Dialog:** Combined info and management controls (edit, block, group members, rename, leave/disband) into one clean dialog.
+- **File Drag-and-Drop & Unicode Downloads:** Full HTML5 file drag-and-drop support in the Windows Desktop WebView2 client and WebGUI, RFC 5987 Unicode `Content-Disposition` attachment downloads, and an optional-caption placeholder hint when files are staged.
+- **Opt-In Text & Reply Prediction (Off by Default):** Supports two separate opt-in modes — while-typing completion (offline browser WASM n-gram or any OpenAI-compatible LLM / local loopback `llama-server`) and up to 3 context-aware reply chips in an empty composer — completely disabled by default on both server and WebGUI and documented in [docs/WEBGUI.md](docs/WEBGUI.md) and [docs/OPERATIONS.md](docs/OPERATIONS.md).
+
 ## [0.3.0] — 2026-12-13
 
 Initial release of **Dreimal**.

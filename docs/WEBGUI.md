@@ -8,10 +8,10 @@
 
 ### Threema 2.0 Feature Parity
 - **Conversations & Navigation:** Adaptive desktop 2-column & mobile Material-3 bottom-navigation layout, pinned/archived chats, dedicated Archive view, unread badge + `Ungelesene Nachrichten` divider, live incoming/outgoing typing indicators, full-text search with jump-to-context (`?around=`), and opt-in Web Notifications.
-- **Messages & Formatting:** Native Threema markup rendering (`*bold*`, `_italic_`, `~strikethrough~`), self-hosted Twemoji SVGs (`/emoji/twemoji/*.svg`, sandboxed CSP), burst-grouped chat bubbles, monotonic delivery status icons (`pending` → `sent` → `delivered` → `read` / `error`), automatic SSRF-hardened link previews (`POST /v1/link-preview`), and **Clean Links on Paste** (`web/clean-links.js`, enabled by default, synced across devices) which strips tracking parameters (Brave `clean-urls.json` + global click IDs like `fbclid`/`gclid`/`msclkid` + Amazon `/dp/<ASIN>` path cleanup) locally in the browser with an inline *Original* restore toast.
-- **Message Actions (`web/message-actions.js`):** Hover/long-press menu with quotes/replies (`quoteMessageId` + jump-to-original), quick emoji reactions & searchable emoji picker, inline editing with edit history, delete for everyone vs. local removal, multi-target forwarding (up to 25 chats), copy text, and message-info dialog.
-- **Media, Polls & Mentions (`web/media-composer.js`):** Lazy-loaded inline `<audio controls>` and `<video controls>`, `MediaRecorder` voice messages, transparent stickers, multi-file staging, interactive poll cards & poll creator dialog, and group `@mention` autocomplete.
-- **Contacts, Groups & Settings (`web/manage-dialogs.js`):** Contact lookup/create/edit, group create/rename/members/leave/disband/delete, and Threema profile/privacy/blocklist/device settings (`/v1/threema-settings`).
+- **Messages & Formatting:** Native Threema markup rendering (`*bold*`, `_italic_`, `~strikethrough~`), unified self-hosted Twemoji rendering across composer, chat bubbles, previews, and UI (`/emoji/twemoji/*.svg`, sandboxed CSP), burst-grouped chat bubbles, monotonic delivery status icons (`pending` → `sent` → `delivered` → `read` / `error`), automatic SSRF-hardened link previews on paste (`POST /v1/link-preview`, see [Section 4](#4-automatic-link-previews-on-paste-srclink-previewts-webappjs)), and **Clean Links on Paste** (`web/clean-links.js`, enabled by default, synced across devices) which strips tracking parameters (Brave `clean-urls.json` + global click IDs like `fbclid`/`gclid`/`msclkid` + Amazon `/dp/<ASIN>` path cleanup) locally in the browser with an inline *Original* restore toast.
+- **Message Actions (`web/message-actions.js`):** Desktop hover menu and mobile touch long-press action sheet with quotes/replies (`quoteMessageId` + jump-to-original), quick emoji reactions & searchable emoji picker, inline editing with edit history, delete for everyone vs. local removal, multi-target forwarding (up to 25 chats), **Star Message** bookmarks, **Share Via** (native OS share sheet), copy text, and message-info dialog.
+- **Media, Drag-and-Drop, Polls & Sharing (`web/media-composer.js`, `web/share-target.js`):** Lazy-loaded inline `<audio controls>` and `<video controls>`, `MediaRecorder` voice messages, transparent stickers, HTML5 file drag-and-drop (including Windows Desktop WebView2), Unicode attachment downloads (RFC 5987), multi-file staging with optional caption hint, Android PWA **Web Share Target (`/share`)** for sharing links and text directly into any chat, interactive poll cards & poll creator dialog, and group `@mention` autocomplete.
+- **Contacts, Groups & Settings (`web/manage-dialogs.js`):** Unified Contact/Group Info & management dialog (lookup, create, edit, block, group rename/members/leave/disband/delete) and Threema profile/privacy/blocklist/device settings (`/v1/threema-settings`).
 
 ### Reliability, Offline & Security
 - **Resilient Session Boot (`web/session-boot.js`):** Only HTTP `200 { authenticated: true }` enters the app; only HTTP `401 { authenticated: false }` logs out and wipes caches. Transient `5xx`, timeouts, or offline states stay in a non-destructive reconnecting screen with bounded exponential backoff (`500 ms`–`15 s`) and instant retry on `online`/`visibilitychange`.
@@ -118,3 +118,43 @@ Every theme is carefully balanced for **both Light and Dark mode** — and autom
 
 - Captures microphone audio off the main thread in an `AudioWorklet` (loaded through the narrow Trusted Types policy `threema-worklet`), downsampling/framing into `16 kHz` mono `pcm_s16le` chunks streamed over `WS /v1/dictation`.
 - Maintains steady interim preview text across Stop→Drain, enforces strict per-chat draft isolation (switching chats never injects text into the wrong composer), and degrades cleanly if the STT provider circuit breaker opens.
+
+---
+
+## 4. Automatic Link Previews on Paste (`src/link-preview.ts`, `web/app.js`)
+
+Because Threema clients do not generate server-side link cards for ordinary messages, Dreimal can automatically attach a concise, formatted text preview whenever you paste a URL into the composer — completely deterministic and with **zero LLM calls**:
+
+- **How it works in the composer:** Pasting an `http(s)` URL triggers `POST /v1/link-preview` on your daemon and opens a compact preview bar above the message box showing the resolved title and short description.
+  - **Included on Send:** Sending the message automatically attaches the formatted text block (`*Title*` + short description) to your outgoing message so every recipient sees what the link is about.
+  - **Edit before sending:** Click **Bearbeiten** to pull the formatted preview directly into the composer input if you want to tweak or shorten it first.
+  - **Dismiss cleanly:** Press `Esc` or click `✕` to discard the preview for that URL and send only the raw message. Pending previews are strictly isolated per chat and cleared whenever you switch conversations.
+- **Supported sources:**
+  - **General web pages:** OpenGraph / HTML `<title>`, site name, and short description.
+  - **YouTube:** Video title and channel name; for timestamped URLs (`?t=` / `?start=`), automatically includes the formatted timestamp (`ab H:MM:SS`) along with the matching chapter heading and/or a sentence-aligned caption excerpt (protected by bounded timeouts and a circuit breaker).
+  - **X / Twitter:** Author and post text via oEmbed, stripping tracking/media stub links.
+- **Synced toggle & SSRF hardening:** Enabled by default and synced across devices via `/v1/ui-prefs` (`linkPreviewEnabled`, configurable under *Settings → Link-Vorschau*). All metadata lookups run server-side on your own daemon through an isolated standard-TLS client that resolves DNS before connecting and rejects loopback, RFC1918, CGNAT/Tailscale, link-local/metadata, non-global IPv6, and local domain suffixes, with bounded response sizes.
+
+---
+
+## 5. Optional Text & Reply Prediction (Off by Default)
+
+Dreimal includes optional predictive typing and reply suggestions, **disabled completely by default** on both the server and the WebGUI (`wordPredictEnabled: false`, no background WASM seeding, no local probes, and no external API calls until explicitly enabled).
+
+There are **two distinct types of prediction**:
+
+| Type | Trigger | What it does | Required backend |
+|---|---|---|---|
+| **1. While-Typing Completion** *(inline ghost text / continuation)* | While typing in the composer | Completes the current word or continues the sentence inline. Accept with `Tab` / `→` (full), `Ctrl+→` / `Alt+→` (word-by-word), or dismiss with `Esc`. | **Local browser WASM n-gram** (0 ms, offline, learns strictly from your own outbound messages) — optionally enhanced by **any OpenAI-compatible LLM API** (`POST /v1/predict/stream`, e.g. Fireworks `deepseek-v4p1-flash-1017-ultrafast`, which gave the lowest latency and best quality in testing) or a local loopback `llama-server` (`POST /v1/predict/word`). |
+| **2. Reply Suggestions** *(reply chips)* | Opening a chat with an incoming last message and an **empty** composer | Suggests up to **3 distinct, context-aware reply alternatives** as clickable chips above the composer (cycle on desktop with `↑`/`↓`, accept via click, `Tab`/`→`, or `Ctrl+→`). | **Server-side LLM required** (`predict.enabled: true` with any OpenAI-compatible API or local loopback `llama-server`). Browser-only WASM does not generate reply chips. |
+
+### How to Enable
+
+1. **Local while-typing completion only (offline, zero API cost):**
+   - Open **Settings → Eingabe & Diktat → Textvervollständigung** and switch it to **Ein**.
+   - Optionally adjust suggestion frequency (*Sparsam* / *Normal* / *Aktiv*). The toggle syncs across devices via `/v1/ui-prefs`.
+2. **Reply chips + context-aware while-typing completions (server opt-in):**
+   - Add `"predict": { "enabled": true, ... }` to your daemon profile config (`~/.config/dreimal/<profile>.json` — see [docs/OPERATIONS.md](OPERATIONS.md#8-optional-text--reply-prediction-off-by-default)) and restart the daemon.
+   - Switch **Textvervollständigung** to **Ein** in WebGUI Settings.
+3. **Turning it off completely:**
+   - Switch **Textvervollständigung** to **Aus** in WebGUI Settings (stops both browser WASM and client requests) and set `"enabled": false` (or remove the `predict` block) in your daemon config + restart.

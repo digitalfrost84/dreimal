@@ -48,6 +48,7 @@ export function computeMessageCapabilities(msg, { readOnly = false } = {}) {
   const isOutbound = msg?.direction === 'outbound';
   const isPoll = Boolean(msg?.poll);
   const hasText = typeof msg?.text === 'string' && msg.text.trim().length > 0;
+  const hasFile = Boolean(msg?.file);
 
   return {
     canReact: isRegular && !isLocalOutbox,
@@ -57,6 +58,8 @@ export function computeMessageCapabilities(msg, { readOnly = false } = {}) {
     canDeleteLocal: !isLocalOutbox,
     canForward: isRegular && !isLocalOutbox && !isPoll,
     canCopy: hasText,
+    canShare: isRegular && !isLocalOutbox && (hasText || hasFile),
+    canStar: isRegular && !isLocalOutbox,
     canShowInfo: isRegular && !isLocalOutbox,
   };
 }
@@ -103,13 +106,13 @@ function formatFullDateTime(iso) {
   });
 }
 
-function makeIcon(paths, size = 16) {
+function makeIcon(paths, size = 16, { fill = 'none' } = {}) {
   const NS = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(NS, 'svg');
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('width', String(size));
   svg.setAttribute('height', String(size));
-  svg.setAttribute('fill', 'none');
+  svg.setAttribute('fill', fill);
   svg.setAttribute('stroke', 'currentColor');
   svg.setAttribute('stroke-width', '2');
   svg.setAttribute('stroke-linecap', 'round');
@@ -206,6 +209,8 @@ export function createMessageActionsController({
   getActiveChatId,
   getConversations,
   isActiveChatReadOnly,
+  isMessageStarred,
+  onStarChanged,
   composerInput,
   updateSendButtonState,
   onMessagesMutated,
@@ -220,11 +225,14 @@ export function createMessageActionsController({
     savedDraft: null,
   };
 
-  let menuTarget = null; // { chatId, msg, triggerEl }
+  let menuTarget = null; // { chatId, msg, triggerEl, rowEl }
   let pickerTarget = null; // { chatId, msg, onSelectEmoji }
   let pendingDelete = null; // { chatId, msg }
   let pendingForward = null; // { chatId, msg, selectedChatIds: Set<string> }
   let toastTimer = null;
+  let activeMenuRow = null;
+  let pendingGestureReopen = null; // guards against popover="auto" light-dismiss on long-press pointerup
+  let activeLongPressCancel = null;
 
   // ---------- DOM elements created lazily / bound to index.html ----------
   const actionBar = document.getElementById('composer-action-bar');
@@ -274,6 +282,57 @@ export function createMessageActionsController({
   const syncMenuRoles = installFocusgroupMenuFallback(menuItemsGroup);
 
   const supportsAnchorPos = typeof CSS !== 'undefined' && CSS.supports?.('position-area: block-end');
+  const isMobileSheetViewport = () => window.matchMedia?.('(max-width: 720px)').matches === true;
+
+  function setMenuRowHighlight(rowEl) {
+    if (activeMenuRow && activeMenuRow !== rowEl) {
+      activeMenuRow.classList.remove('is-menu-open');
+    }
+    activeMenuRow = rowEl || null;
+    if (activeMenuRow) {
+      activeMenuRow.classList.add('is-menu-open');
+    }
+  }
+
+  menuPopover?.addEventListener('toggle', (ev) => {
+    if (ev.newState === 'closed') {
+      if (pendingGestureReopen && Date.now() < pendingGestureReopen.expiresAt) {
+        const reopen = pendingGestureReopen;
+        pendingGestureReopen = null;
+        queueMicrotask(() => {
+          try {
+            if (!isMobileSheetViewport() && reopen.anchorNode) {
+              menuPopover.showPopover({ source: reopen.anchorNode });
+            } else {
+              menuPopover.showPopover();
+            }
+          } catch {
+            try {
+              menuPopover.showPopover();
+            } catch {
+              // ignore
+            }
+          }
+          if (!isMobileSheetViewport() && !supportsAnchorPos && reopen.anchorRect) {
+            clampPopoverToViewport(menuPopover, reopen.anchorRect);
+          }
+          setMenuRowHighlight(reopen.rowEl);
+        });
+        return;
+      }
+      setMenuRowHighlight(null);
+      menuTarget = null;
+    }
+  });
+
+  // Cancel any active touch long-press if the messages container scrolls
+  document.getElementById('messages-scroll')?.addEventListener(
+    'scroll',
+    () => {
+      activeLongPressCancel?.();
+    },
+    { passive: true },
+  );
 
   function dismissToast() {
     clearTimeout(toastTimer);
@@ -360,6 +419,7 @@ export function createMessageActionsController({
   }
 
   function closePopovers() {
+    pendingGestureReopen = null;
     if (menuPopover?.matches?.(':popover-open')) {
       try {
         menuPopover.hidePopover();
@@ -374,6 +434,7 @@ export function createMessageActionsController({
         // ignore
       }
     }
+    setMenuRowHighlight(null);
     menuTarget = null;
     pickerTarget = null;
   }
@@ -555,6 +616,77 @@ export function createMessageActionsController({
       } catch {
         showToast('Kopieren fehlgeschlagen');
       }
+    }
+  }
+
+  async function shareMessage(chatId, msg) {
+    if (!msg || typeof navigator === 'undefined' || typeof navigator.share !== 'function') return;
+    closePopovers();
+    const text = typeof msg.text === 'string' && msg.text.trim() ? msg.text : '';
+    try {
+      if (msg.file) {
+        const mediaUrl = `/v1/conversations/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(msg.id)}/media`;
+        const res = await apiFetch(mediaUrl);
+        if (res.ok) {
+          const blob = await res.blob();
+          const mimeType = msg.file.mediaType || blob.type || 'application/octet-stream';
+          const fallbackExt = mimeType.includes('/') ? mimeType.split('/')[1].split(';')[0] : 'bin';
+          const fileName = msg.file.name || `threema-${msg.id}.${fallbackExt}`;
+          const file = new File([blob], fileName, { type: mimeType });
+          const shareData = { files: [file], ...(text ? { text } : {}) };
+          if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+            await navigator.share(shareData);
+            return;
+          }
+        }
+        if (text) {
+          await navigator.share({ text });
+          return;
+        }
+        showToast('Datei-Teilen wird von diesem Browser nicht unterstützt');
+        return;
+      }
+      if (text) {
+        await navigator.share({ text });
+      }
+    } catch (err) {
+      if (err && (err.name === 'AbortError' || err.message === 'Unauthorized')) return;
+      showToast('Teilen fehlgeschlagen');
+    }
+  }
+
+  async function toggleStar(chatId, msg) {
+    if (!chatId || !msg) return;
+    closePopovers();
+    const nextStarred = !Boolean(isMessageStarred?.(chatId, String(msg.id)));
+    const senderName = msg.direction === 'outbound' ? 'Du' : msg.sender?.name || msg.sender?.identity || 'Kontakt';
+    const textPreview = msg.text ? msg.text.slice(0, 240) : msg.file ? filePreviewLabel(msg.file) : 'Nachricht';
+    const messageCreatedAt = msg.status?.createdAt || '';
+    try {
+      const res = await apiFetch(
+        `/v1/conversations/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(msg.id)}/star`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            starred: nextStarred,
+            senderName,
+            textPreview,
+            messageCreatedAt,
+          }),
+        },
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showToast(err?.error?.message || 'Markieren fehlgeschlagen');
+        return;
+      }
+      const data = await res.json();
+      onStarChanged?.(chatId, String(msg.id), Boolean(data.starred), data.record || null);
+      showToast(data.starred ? 'Nachricht markiert' : 'Markierung entfernt');
+    } catch (err) {
+      if (err instanceof Error && err.message === 'Unauthorized') return;
+      showToast('Markieren fehlgeschlagen');
     }
   }
 
@@ -748,7 +880,7 @@ export function createMessageActionsController({
     if (msg.text) {
       setEmojifiedText(previewBox, msg.text.slice(0, 400));
     } else if (msg.file) {
-      previewBox.textContent = filePreviewLabel(msg.file);
+      setEmojifiedText(previewBox, filePreviewLabel(msg.file));
     } else {
       previewBox.textContent = '—';
     }
@@ -957,7 +1089,7 @@ export function createMessageActionsController({
     }
 
     try {
-      if (anchorNode) {
+      if (!isMobileSheetViewport() && anchorNode) {
         reactionPickerPopover.showPopover({ source: anchorNode });
       } else {
         reactionPickerPopover.showPopover();
@@ -966,29 +1098,39 @@ export function createMessageActionsController({
       reactionPickerPopover.showPopover();
     }
 
-    if (!supportsAnchorPos) {
+    if (isMobileSheetViewport()) {
+      reactionPickerPopover.style.left = '';
+      reactionPickerPopover.style.top = '';
+    } else if (!supportsAnchorPos) {
       const rect = anchorRect || anchorNode?.getBoundingClientRect() || { left: 20, right: 20, top: 80, bottom: 80 };
       clampPopoverToViewport(reactionPickerPopover, rect);
     }
-    reactionPickerSearch?.focus();
+    if (!window.matchMedia?.('(pointer: coarse)').matches) {
+      reactionPickerSearch?.focus();
+    }
   }
 
   // ---------- Context / Hover Popover Menu ----------
-  function openMessageMenu({ chatId, msg, sourceEl = null, point = null, keyboard = false }) {
+  function openMessageMenu({ chatId, msg, sourceEl = null, rowEl = null, point = null, keyboard = false, fromTouchLongPress = false }) {
     if (!menuPopover || !menuItemsGroup || !menuQuickRow) return;
     const caps = computeMessageCapabilities(msg, { readOnly: Boolean(isActiveChatReadOnly?.()) });
+    const canNativeShare = caps.canShare && typeof navigator !== 'undefined' && typeof navigator.share === 'function';
     const hasAnyAction =
       caps.canReact ||
       caps.canReply ||
       caps.canEdit ||
       caps.canForward ||
       caps.canCopy ||
+      canNativeShare ||
+      caps.canStar ||
       caps.canShowInfo ||
       caps.canDeleteLocal;
     if (!hasAnyAction) return;
 
     closePopovers();
-    menuTarget = { chatId, msg, triggerEl: sourceEl };
+    const resolvedRow = rowEl || sourceEl?.closest?.('.msg-row') || null;
+    menuTarget = { chatId, msg, triggerEl: sourceEl, rowEl: resolvedRow };
+    setMenuRowHighlight(resolvedRow);
 
     // 1. Quick-reaction bar
     menuQuickRow.hidden = !caps.canReact;
@@ -1021,14 +1163,14 @@ export function createMessageActionsController({
 
     // 2. Menu items inside focusgroup="menu nomemory"
     const frag = document.createDocumentFragment();
-    const addItem = ({ id, label, iconPaths, danger = false, onClick }) => {
+    const addItem = ({ id, label, iconPaths, iconFill = 'none', danger = false, onClick }) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'msg-menu-item' + (danger ? ' is-danger' : '');
       btn.dataset.action = id;
       const ico = document.createElement('span');
       ico.className = 'msg-menu-icon';
-      ico.appendChild(makeIcon(iconPaths, 16));
+      ico.appendChild(makeIcon(iconPaths, 16, { fill: iconFill }));
       const lbl = document.createElement('span');
       lbl.textContent = label;
       btn.append(ico, lbl);
@@ -1055,14 +1197,6 @@ export function createMessageActionsController({
         },
       });
     }
-    if (caps.canEdit) {
-      addItem({
-        id: 'edit',
-        label: 'Bearbeiten',
-        iconPaths: ['M12 20h9', 'M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z'],
-        onClick: () => startEdit(chatId, msg),
-      });
-    }
     if (caps.canForward) {
       addItem({
         id: 'forward',
@@ -1077,6 +1211,32 @@ export function createMessageActionsController({
         label: 'Text kopieren',
         iconPaths: ['M9 9h11v11H9z', 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1'],
         onClick: () => void copyMessageText(msg),
+      });
+    }
+    if (canNativeShare) {
+      addItem({
+        id: 'share',
+        label: 'Teilen…',
+        iconPaths: ['M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8', 'M16 6l-4-4-4 4', 'M12 2v13'],
+        onClick: () => void shareMessage(chatId, msg),
+      });
+    }
+    if (caps.canStar) {
+      const starred = Boolean(isMessageStarred?.(chatId, String(msg.id)));
+      addItem({
+        id: 'star',
+        label: starred ? 'Stern entfernen' : 'Mit Stern markieren',
+        iconPaths: ['M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z'],
+        iconFill: starred ? 'currentColor' : 'none',
+        onClick: () => void toggleStar(chatId, msg),
+      });
+    }
+    if (caps.canEdit) {
+      addItem({
+        id: 'edit',
+        label: 'Bearbeiten',
+        iconPaths: ['M12 20h9', 'M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z'],
+        onClick: () => startEdit(chatId, msg),
       });
     }
     if (caps.canShowInfo) {
@@ -1116,8 +1276,18 @@ export function createMessageActionsController({
       anchorRect = { left: 20, right: 20, top: 80, bottom: 80 };
     }
 
+    if (fromTouchLongPress) {
+      // Guard against Blink's popover="auto" light-dismiss firing when the holding finger lifts
+      pendingGestureReopen = {
+        anchorNode,
+        anchorRect,
+        rowEl: resolvedRow,
+        expiresAt: Date.now() + 900,
+      };
+    }
+
     try {
-      if (anchorNode) {
+      if (!isMobileSheetViewport() && anchorNode) {
         menuPopover.showPopover({ source: anchorNode });
       } else {
         menuPopover.showPopover();
@@ -1126,7 +1296,10 @@ export function createMessageActionsController({
       menuPopover.showPopover();
     }
 
-    if (!supportsAnchorPos) {
+    if (isMobileSheetViewport()) {
+      menuPopover.style.left = '';
+      menuPopover.style.top = '';
+    } else if (!supportsAnchorPos) {
       clampPopoverToViewport(menuPopover, anchorRect);
     }
 
@@ -1232,7 +1405,7 @@ export function createMessageActionsController({
     if (caps.canReact) {
       const reactBtn = document.createElement('button');
       reactBtn.type = 'button';
-      reactBtn.className = 'msg-hover-btn';
+      reactBtn.className = 'msg-hover-btn msg-hover-btn-react';
       reactBtn.title = 'Reagieren';
       reactBtn.setAttribute('aria-label', 'Reagieren');
       reactBtn.appendChild(
@@ -1248,7 +1421,7 @@ export function createMessageActionsController({
     if (caps.canReply) {
       const replyBtn = document.createElement('button');
       replyBtn.type = 'button';
-      replyBtn.className = 'msg-hover-btn';
+      replyBtn.className = 'msg-hover-btn msg-hover-btn-reply';
       replyBtn.title = 'Antworten';
       replyBtn.setAttribute('aria-label', 'Antworten');
       replyBtn.appendChild(makeIcon(['M9 17l-5-5 5-5', 'M20 18v-2a4 4 0 0 0-4-4H4'], 15));
@@ -1261,53 +1434,105 @@ export function createMessageActionsController({
 
     const moreBtn = document.createElement('button');
     moreBtn.type = 'button';
-    moreBtn.className = 'msg-hover-btn';
+    moreBtn.className = 'msg-hover-btn msg-hover-btn-more';
     moreBtn.title = 'Weitere Aktionen';
     moreBtn.setAttribute('aria-label', 'Weitere Nachrichtenaktionen');
     moreBtn.setAttribute('aria-haspopup', 'menu');
     moreBtn.appendChild(makeIcon(['M12 5h.01', 'M12 12h.01', 'M12 19h.01'], 15));
     moreBtn.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      openMessageMenu({ chatId, msg, sourceEl: moreBtn, keyboard: ev.detail === 0 });
+      openMessageMenu({ chatId, msg, sourceEl: moreBtn, rowEl: row, keyboard: ev.detail === 0 });
     });
     toolbar.appendChild(moreBtn);
     row.appendChild(toolbar);
 
-    // Desktop right-click context menu on bubble
-    bubble.addEventListener('contextmenu', (ev) => {
-      // Allow native context menu when right-clicking a link or highlighted text
-      const targetEl = ev.target instanceof Element ? ev.target : ev.target?.parentElement;
-      if (targetEl?.closest?.('a') || window.getSelection()?.toString().trim()) return;
-      ev.preventDefault();
-      openMessageMenu({ chatId, msg, point: { x: ev.clientX, y: ev.clientY } });
-    });
-
-    // Mobile long-press (450 ms) with movement cancel
+    // Mobile long-press (380 ms) with movement/scroll cancel & OS-contextmenu coordination
     let lpTimer = null;
     let startX = 0;
     let startY = 0;
+    let touchActive = false;
+    let suppressClickUntil = 0;
+    let suppressContextMenuUntil = 0;
+
     const cancelLp = () => {
       if (lpTimer !== null) {
         clearTimeout(lpTimer);
         lpTimer = null;
       }
+      touchActive = false;
+      if (activeLongPressCancel === cancelLp) {
+        activeLongPressCancel = null;
+      }
       bubble.classList.remove('is-longpress-pending');
     };
+
+    const triggerTouchLongPress = (x, y) => {
+      cancelLp();
+      const now = Date.now();
+      suppressClickUntil = now + 650;
+      suppressContextMenuUntil = now + 800;
+      try {
+        window.getSelection()?.removeAllRanges?.();
+      } catch {
+        // ignore
+      }
+      navigator.vibrate?.(12);
+      openMessageMenu({
+        chatId,
+        msg,
+        rowEl: row,
+        point: { x, y },
+        fromTouchLongPress: true,
+      });
+    };
+
+    // Desktop right-click & Android touch-longpress contextmenu handler
+    bubble.addEventListener('contextmenu', (ev) => {
+      // Suppress browser context menu right after our touch long-press already opened the sheet
+      if (Date.now() < suppressContextMenuUntil) {
+        ev.preventDefault();
+        return;
+      }
+      // If Android/mobile browser fires contextmenu during an active touch hold before our timer completes,
+      // hijack it cleanly to open our message menu instead of OS selection/callout.
+      if (touchActive || lpTimer !== null) {
+        ev.preventDefault();
+        triggerTouchLongPress(ev.clientX || startX, ev.clientY || startY);
+        return;
+      }
+      // Allow native context menu when right-clicking a link or highlighted text on desktop
+      const targetEl = ev.target instanceof Element ? ev.target : ev.target?.parentElement;
+      if (targetEl?.closest?.('a') || window.getSelection()?.toString().trim()) return;
+      ev.preventDefault();
+      openMessageMenu({ chatId, msg, rowEl: row, point: { x: ev.clientX, y: ev.clientY } });
+    });
+
+    // Prevent synthetic click after a touch long-press from activating media lightbox / bubble controls
+    bubble.addEventListener(
+      'click',
+      (ev) => {
+        if (Date.now() < suppressClickUntil) {
+          ev.preventDefault();
+          ev.stopPropagation();
+        }
+      },
+      true,
+    );
 
     bubble.addEventListener(
       'pointerdown',
       (ev) => {
         if (ev.pointerType !== 'touch' && ev.pointerType !== 'pen') return;
         if (ev.target?.closest?.('button, a, audio, video, input')) return;
+        cancelLp();
+        touchActive = true;
+        activeLongPressCancel = cancelLp;
         startX = ev.clientX;
         startY = ev.clientY;
         bubble.classList.add('is-longpress-pending');
         lpTimer = setTimeout(() => {
-          lpTimer = null;
-          bubble.classList.remove('is-longpress-pending');
-          navigator.vibrate?.(12);
-          openMessageMenu({ chatId, msg, point: { x: startX, y: startY } });
-        }, 450);
+          triggerTouchLongPress(startX, startY);
+        }, 380);
       },
       { passive: true },
     );
@@ -1321,7 +1546,20 @@ export function createMessageActionsController({
       },
       { passive: true },
     );
-    bubble.addEventListener('pointerup', cancelLp, { passive: true });
+    bubble.addEventListener(
+      'pointerup',
+      () => {
+        cancelLp();
+        if (pendingGestureReopen) {
+          // Clear guard shortly after finger release so normal outside taps dismiss cleanly
+          const ref = pendingGestureReopen;
+          setTimeout(() => {
+            if (pendingGestureReopen === ref) pendingGestureReopen = null;
+          }, 120);
+        }
+      },
+      { passive: true },
+    );
     bubble.addEventListener('pointercancel', cancelLp, { passive: true });
   }
 

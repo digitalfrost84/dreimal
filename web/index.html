@@ -16,8 +16,8 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
   <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
-  <link rel="stylesheet" href="/tokens.css?v=15">
-  <link rel="stylesheet" href="/app.css?v=32">
+  <link rel="stylesheet" href="/tokens.css?v=16">
+  <link rel="stylesheet" href="/app.css?v=38">
 </head>
 <body>
   <section id="boot-view" class="login-shell" hidden>
@@ -78,6 +78,11 @@
               <line x1="5" y1="12" x2="19" y2="12"/>
             </svg>
           </button>
+          <button id="starred-btn" type="button" class="icon-btn icon-btn-dark" title="Markierte Nachrichten" aria-label="Markierte Nachrichten anzeigen">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+            </svg>
+          </button>
           <button id="search-toggle" type="button" class="icon-btn icon-btn-dark" title="Suchen" aria-label="Suchen">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="11" cy="11" r="7"/>
@@ -119,6 +124,14 @@
         </div>
       </nav>
 
+      <div id="share-target-banner" class="share-target-banner" role="status" aria-live="polite" hidden>
+        <div class="share-target-body">
+          <div class="share-target-title">Teilen an Chat wählen</div>
+          <div id="share-target-preview" class="share-target-preview"></div>
+        </div>
+        <button id="share-target-cancel" type="button" class="icon-btn share-target-cancel" title="Teilen abbrechen (Esc)" aria-label="Teilen abbrechen">✕</button>
+      </div>
+
       <div id="chat-list-scroll" class="chat-list-scroll">
         <div id="chat-list" class="chat-list" role="listbox" aria-label="Chatliste"></div>
         <div id="archive-footer" class="archive-footer" hidden>
@@ -157,13 +170,6 @@
           </span>
           <svg class="chat-header-chevron" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="9 18 15 12 9 6"/>
-          </svg>
-        </button>
-        <button id="chat-manage-btn" type="button" class="icon-btn chat-manage-btn" title="Kontakt oder Gruppe verwalten" aria-label="Kontakt oder Gruppe verwalten">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="5" r="1.5"/>
-            <circle cx="12" cy="12" r="1.5"/>
-            <circle cx="12" cy="19" r="1.5"/>
           </svg>
         </button>
       </header>
@@ -241,6 +247,11 @@
           <div id="composer-action-preview" class="composer-action-preview"></div>
         </div>
         <button id="composer-action-cancel" type="button" class="icon-btn" title="Abbrechen (Esc)" aria-label="Aktion abbrechen">✕</button>
+      </div>
+
+      <div id="composer-predict-bar" class="composer-predict-bar" role="group" aria-label="Textvorschläge" hidden>
+        <div id="composer-predict-chips" class="composer-predict-chips"></div>
+        <button id="composer-predict-dismiss" type="button" class="icon-btn composer-predict-dismiss" title="Vorschläge ausblenden" aria-label="Vorschläge ausblenden">✕</button>
       </div>
 
       <div class="composer-wrap">
@@ -492,18 +503,18 @@
           <section class="settings-section" aria-labelledby="settings-word-predict-heading">
             <div class="settings-section-head">
               <h3 id="settings-word-predict-heading" class="settings-heading">Textvervollständigung</h3>
-              <span id="word-predict-status-hint" class="settings-hint">Lokale Vorschläge beim Tippen (DE+EN, Tab / → / Strg+→)</span>
+              <span id="word-predict-status-hint" class="settings-hint">Aus</span>
             </div>
             <div id="word-predict-segmented" class="segmented" role="radiogroup" aria-label="Textvervollständigung beim Tippen">
-              <button type="button" class="seg-btn" data-word-predict="on" role="radio" aria-checked="true">Ein</button>
-              <button type="button" class="seg-btn" data-word-predict="off" role="radio" aria-checked="false">Aus</button>
+              <button type="button" class="seg-btn" data-word-predict="on" role="radio" aria-checked="false">Ein</button>
+              <button type="button" class="seg-btn" data-word-predict="off" role="radio" aria-checked="true">Aus</button>
             </div>
-            <div id="word-predict-sensitivity-segmented" class="segmented" role="radiogroup" aria-label="Vorschlags-Häufigkeit">
+            <div id="word-predict-sensitivity-segmented" class="segmented" role="radiogroup" aria-label="Vorschlags-Häufigkeit" hidden>
               <button type="button" class="seg-btn" data-word-predict-sensitivity="conservative" role="radio" aria-checked="false">Sparsam</button>
               <button type="button" class="seg-btn" data-word-predict-sensitivity="balanced" role="radio" aria-checked="true">Normal</button>
               <button type="button" class="seg-btn" data-word-predict-sensitivity="active" role="radio" aria-checked="false">Aktiv</button>
             </div>
-            <div id="word-predict-kpi-row" class="settings-kpi-row">
+            <div id="word-predict-kpi-row" class="settings-kpi-row" hidden>
               <span id="word-predict-kpi" class="settings-hint">Noch keine Vorschläge erfasst</span>
               <button id="word-predict-kpi-reset" type="button" class="settings-link-btn">Zurücksetzen</button>
             </div>
@@ -644,6 +655,19 @@
     <div id="msg-info-body" class="action-dialog-body msg-info-body"></div>
   </dialog>
 
+  <!-- Starred messages dialog -->
+  <dialog id="starred-dialog" class="action-dialog" closedby="any" aria-labelledby="starred-title">
+    <div class="settings-header">
+      <h2 id="starred-title" class="settings-title">Markierte Nachrichten</h2>
+      <button id="starred-close" type="button" class="icon-btn" aria-label="Schließen" title="Schließen">✕</button>
+    </div>
+    <div class="action-dialog-body">
+      <label for="starred-search" class="visually-hidden">Markierte Nachrichten durchsuchen</label>
+      <input id="starred-search" type="search" class="forward-search-input" placeholder="Markierte Nachrichten filtern…" autocomplete="off">
+      <div id="starred-list" class="starred-list"></div>
+    </div>
+  </dialog>
+
   <!-- Poll creator dialog -->
   <dialog id="poll-create-dialog" class="action-dialog" closedby="any" aria-labelledby="poll-create-title">
     <div class="settings-header">
@@ -730,20 +754,11 @@
     </div>
   </dialog>
 
-  <!-- Manage Active Contact / Group dialog -->
-  <dialog id="manage-chat-dialog" class="action-dialog" closedby="any" aria-labelledby="manage-chat-title">
-    <div class="settings-header">
-      <h2 id="manage-chat-title" class="settings-title">Verwalten</h2>
-      <button id="manage-chat-close" type="button" class="icon-btn" aria-label="Schließen" title="Schließen">✕</button>
-    </div>
-    <div id="manage-chat-body" class="action-dialog-body"></div>
-  </dialog>
-
   <div id="app-toast" class="app-toast" hidden>
     <span id="app-toast-text" class="app-toast-text" role="status" aria-live="polite"></span>
     <button id="app-toast-action" type="button" class="app-toast-action" hidden></button>
   </div>
 
-  <script type="module" src="/app.js?v=38"></script>
+  <script type="module" src="/app.js?v=55"></script>
 </body>
 </html>

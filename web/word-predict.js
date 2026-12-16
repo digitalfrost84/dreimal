@@ -10,7 +10,7 @@
  * - Learns strictly from the user's own `direction === 'outbound'` Threema messages
  *   (full paginated one-time backfill + incremental lastActivityAt/newestMsgId watermark).
  */
-import { extractWordCompletionQuery, ProseMaskCache } from './word-predict-prose.js?v=2';
+import { extractWordCompletionQuery, ProseMaskCache } from './word-predict-prose.js?v=3';
 
 const CACHE_LIMIT = 256;
 const COMPLETE_TIMEOUT_MS = 2_000;
@@ -24,6 +24,8 @@ const PRIOR_URL = '/word-predict/web-prior-en-de.piwp?v=1';
 const METRICS_STORAGE_KEY = 'threema.wordPredictMetrics';
 const LLM_DEBOUNCE_SPACE_MS = { conservative: 120, balanced: 40, active: 25 };
 const LLM_DEBOUNCE_WORD_MS = { conservative: 160, balanced: 75, active: 50 };
+const FAST_API_DEBOUNCE_SPACE_MS = { conservative: 240, balanced: 130, active: 70 };
+const FAST_API_DEBOUNCE_WORD_MS = { conservative: 300, balanced: 190, active: 110 };
 const LLM_CACHE_LIMIT = 96;
 const PREFETCH_COOLDOWN_MS = 30_000;
 
@@ -152,6 +154,31 @@ function writeLocalMetrics(metrics) {
   }
 }
 
+const NGRAM_BLEND_WEIGHT = 0.3;
+const BLEND_SHOW_THRESHOLD = 0.05;
+
+/**
+ * Blend local n-gram and tiny base-model single-word predictions (70/30 base/n-gram).
+ * When both engines agree on the same suffix, their weighted confidences sum; otherwise
+ * the higher weighted pick must clear the display threshold or we stay silent.
+ */
+export function blendPredictions(ngram, baseModel, { threshold = BLEND_SHOW_THRESHOLD } = {}) {
+  const n = ngram && typeof ngram.suffix === 'string' && ngram.suffix.length > 0 ? ngram : null;
+  const b = baseModel && typeof baseModel.suffix === 'string' && baseModel.suffix.length > 0 ? baseModel : null;
+  if (!n && !b) return null;
+  const nConf = n && typeof n.confidence === 'number' && Number.isFinite(n.confidence) ? Math.max(0, Math.min(1, n.confidence)) : 0;
+  const bConf = b && typeof b.confidence === 'number' && Number.isFinite(b.confidence) ? Math.max(0, Math.min(1, b.confidence)) : 0;
+  const agree = Boolean(n && b && n.suffix.toLocaleLowerCase() === b.suffix.toLocaleLowerCase());
+  const shared = agree ? NGRAM_BLEND_WEIGHT * nConf + (1 - NGRAM_BLEND_WEIGHT) * bConf : 0;
+  const ngramScore = agree ? shared : n ? NGRAM_BLEND_WEIGHT * nConf : 0;
+  const baseScore = agree ? shared : b ? (1 - NGRAM_BLEND_WEIGHT) * bConf : 0;
+  // On case-insensitive agreement, prefer the contextual base model's casing (e.g. German noun "Dank" over lowercase "dank").
+  const pick = agree ? b : baseScore > ngramScore ? b : n;
+  const confidence = Math.max(ngramScore, baseScore);
+  const minThreshold = typeof threshold === 'number' && Number.isFinite(threshold) && threshold >= 0 ? threshold : BLEND_SHOW_THRESHOLD;
+  return pick && confidence >= minThreshold ? { suffix: pick.suffix, confidence } : null;
+}
+
 export class WordCompletionEngine {
   #backend;
   #onChange;
@@ -257,7 +284,8 @@ export class WordCompletionEngine {
       this.#schedule(query);
     }
     const cached = this.#cache.get(query.key);
-    const suffix = cached !== undefined ? cached : this.#project(query);
+    const hit = cached !== undefined ? cached : this.#project(query);
+    const suffix = hit?.suffix ?? null;
     this.#displayed = {
       key: query.key,
       suffix,
@@ -265,10 +293,14 @@ export class WordCompletionEngine {
       draftRevision,
     };
     if (suffix) {
-      this.#lastShown = { before: query.before, word: query.prefix + suffix };
-      return { suffix, query: base };
+      this.#lastShown = { before: query.before, word: query.prefix + suffix, confidence: hit.confidence ?? 0.5 };
+      return { suffix, confidence: hit.confidence ?? 0.5, query: base };
     }
     return null;
+  }
+
+  getCurrentQuery() {
+    return this.#currentQuery;
   }
 
   #project(query) {
@@ -280,7 +312,7 @@ export class WordCompletionEngine {
       return null;
     }
     const remainder = shown.word.slice(query.prefix.length);
-    return remainder.length > 0 ? remainder : null;
+    return remainder.length > 0 ? { suffix: remainder, confidence: shown.confidence ?? 0.5 } : null;
   }
 
   #schedule(query) {
@@ -294,12 +326,21 @@ export class WordCompletionEngine {
 
   async #run(query) {
     this.#active = query;
-    let suffix;
+    let entry;
     try {
       const answer = await this.#backend.complete(query.before, query.prefix);
-      suffix = answer?.suffix ? answer.suffix : null;
+      entry =
+        answer?.suffix
+          ? {
+              suffix: answer.suffix,
+              confidence:
+                typeof answer.confidence === 'number' && Number.isFinite(answer.confidence)
+                  ? answer.confidence
+                  : 0.5,
+            }
+          : null;
     } catch {
-      suffix = null;
+      entry = null;
     }
     if (this.#active === query) {
       this.#active = null;
@@ -308,7 +349,7 @@ export class WordCompletionEngine {
     const sameGen = query.generation === this.#generation;
     if (sameGen && !this.#backend.failed) {
       if (this.#cache.size >= CACHE_LIMIT) this.#cache.clear();
-      this.#cache.set(query.key, suffix);
+      this.#cache.set(query.key, entry);
     }
 
     const nextQueued = this.#queued;
@@ -332,7 +373,8 @@ export class WordCompletionEngine {
       current.draftRevision === query.draftRevision &&
       current.key === query.key
     ) {
-      const effective = suffix ?? this.#project(query);
+      const effectiveHit = entry ?? this.#project(query);
+      const effective = effectiveHit?.suffix ?? null;
       if (displayed?.suffix !== effective) {
         this.#displayed = {
           key: query.key,
@@ -341,7 +383,11 @@ export class WordCompletionEngine {
           draftRevision: query.draftRevision,
         };
         if (effective) {
-          this.#lastShown = { before: query.before, word: query.prefix + effective };
+          this.#lastShown = {
+            before: query.before,
+            word: query.prefix + effective,
+            confidence: effectiveHit?.confidence ?? 0.5,
+          };
         }
         this.#onChange();
       }
@@ -667,6 +713,22 @@ class ThreemaWorkerBackend {
   }
 }
 
+export function formatTouchChipLabel(beforeCaret, suffix) {
+  const cleanSuffix = typeof suffix === 'string' ? suffix : '';
+  if (!cleanSuffix) return '';
+  if (!beforeCaret) {
+    return cleanSuffix.trim();
+  }
+  if (/^\s/u.test(cleanSuffix) || /\s$/u.test(beforeCaret) || !/^[\p{L}\p{N}'-]/u.test(cleanSuffix)) {
+    return cleanSuffix.trimStart();
+  }
+  const partialMatch = /([\p{L}\p{N}'-]+)$/u.exec(beforeCaret);
+  if (partialMatch && partialMatch[1]) {
+    return partialMatch[1] + cleanSuffix;
+  }
+  return cleanSuffix.trimStart();
+}
+
 export class WordPredictController {
   #backend;
   #engine;
@@ -677,10 +739,12 @@ export class WordPredictController {
   #ghostSuffixEl;
   #ghostBadgeEl;
   #isEligible;
+  #isTouchMode;
   #getChatId;
   #apiFetch;
   #onAccepted;
   #onMetricsChange;
+  #onSuggestionChange;
   #ghost = null;
   #rev = 0;
   #lastDraft = '';
@@ -704,6 +768,13 @@ export class WordPredictController {
   #llmCache = new Map(); // `${backend}\0${chatId}\0${draft}` -> { suffix, choices } | null
   #llmDismissedKey = null;
   #llmStatus = { available: false, model: null };
+  #fastApiStatus = { available: false, model: null };
+  #wordBaseStatus = { available: false, model: null };
+  #wordBaseCache = new Map();
+  #wordBaseTimer = null;
+  #wordBasePendingKey = null;
+  #wordBaseInFlight = null;
+  #lastWordBase = null; // { chatId, before, word, confidence }
 
   constructor({
     input,
@@ -716,10 +787,12 @@ export class WordPredictController {
     sensitivity = 'balanced',
     replyBackend = 'local',
     isEligible,
+    isTouchMode,
     getChatId,
     apiFetch,
     onAccepted,
     onMetricsChange,
+    onSuggestionChange,
     backend,
   }) {
     this.#input = input;
@@ -729,10 +802,12 @@ export class WordPredictController {
     this.#ghostSuffixEl = ghostSuffixEl;
     this.#ghostBadgeEl = ghostBadgeEl;
     this.#isEligible = isEligible;
+    this.#isTouchMode = isTouchMode;
     this.#getChatId = getChatId;
     this.#apiFetch = apiFetch;
     this.#onAccepted = onAccepted;
     this.#onMetricsChange = onMetricsChange;
+    this.#onSuggestionChange = onSuggestionChange;
     this.#sensitivity = normalizeSensitivity(sensitivity);
     this.#replyBackend = normalizeReplyBackend(replyBackend);
     this.#backend =
@@ -821,6 +896,8 @@ export class WordPredictController {
       localLlm: {
         available: this.#llmStatus.available,
         model: this.#llmStatus.model,
+        fastApi: { ...this.#fastApiStatus },
+        wordBase: { ...this.#wordBaseStatus },
       },
     };
   }
@@ -835,11 +912,23 @@ export class WordPredictController {
           available: data?.available === true,
           model: typeof data?.model === 'string' ? data.model : null,
         };
+        this.#fastApiStatus = {
+          available: data?.fastApi?.available === true,
+          model: typeof data?.fastApi?.model === 'string' ? data.fastApi.model : null,
+        };
+        this.#wordBaseStatus = {
+          available: data?.wordBase?.available === true,
+          model: typeof data?.wordBase?.model === 'string' ? data.wordBase.model : null,
+        };
       } else {
         this.#llmStatus = { available: false, model: null };
+        this.#fastApiStatus = { available: false, model: null };
+        this.#wordBaseStatus = { available: false, model: null };
       }
     } catch {
       this.#llmStatus = { available: false, model: null };
+      this.#fastApiStatus = { available: false, model: null };
+      this.#wordBaseStatus = { available: false, model: null };
     }
     this.#emitMetrics();
     return this.#llmStatus;
@@ -855,6 +944,93 @@ export class WordPredictController {
       this.#continueInFlight.abort.abort();
       this.#continueInFlight = null;
     }
+    if (this.#wordBaseTimer !== null) {
+      clearTimeout(this.#wordBaseTimer);
+      this.#wordBaseTimer = null;
+    }
+    this.#wordBasePendingKey = null;
+    if (this.#wordBaseInFlight) {
+      this.#wordBaseInFlight.abort.abort();
+      this.#wordBaseInFlight = null;
+    }
+  }
+
+  #projectWordBase(chatId, query) {
+    const shown = this.#lastWordBase;
+    if (!shown || shown.chatId !== chatId || shown.before !== query.before) return null;
+    if (shown.word.length <= query.prefix.length) return null;
+    if (!shown.word.toLocaleLowerCase().startsWith(query.prefix.toLocaleLowerCase())) return null;
+    const remainder = shown.word.slice(query.prefix.length);
+    return remainder.length > 0 ? { suffix: remainder, confidence: shown.confidence } : null;
+  }
+
+  #scheduleWordBase(chatId, query) {
+    if (typeof this.#apiFetch !== 'function' || !chatId || !query || !this.#wordBaseStatus.available) return;
+    const cacheKey = `${chatId}\u0000${query.before}\u0000${query.prefix}`;
+    if (this.#wordBaseCache.has(cacheKey)) return;
+    if (this.#wordBaseInFlight?.key === cacheKey || this.#wordBasePendingKey === cacheKey) return;
+
+    if (this.#wordBaseTimer !== null) {
+      clearTimeout(this.#wordBaseTimer);
+      this.#wordBaseTimer = null;
+      this.#wordBasePendingKey = null;
+    }
+    if (this.#wordBaseInFlight) {
+      this.#wordBaseInFlight.abort.abort();
+      this.#wordBaseInFlight = null;
+    }
+    const expectedGen = this.#llmGen;
+    const delay = query.prefix.length === 0 ? 120 : 95;
+    this.#wordBasePendingKey = cacheKey;
+    this.#wordBaseTimer = setTimeout(() => {
+      this.#wordBaseTimer = null;
+      this.#wordBasePendingKey = null;
+      if (expectedGen !== this.#llmGen || !this.#isEligible() || this.#composing) return;
+      if (this.#getChatId?.() !== chatId) return;
+      const abort = new AbortController();
+      const slot = { key: cacheKey, gen: expectedGen, abort };
+      this.#wordBaseInFlight = slot;
+      void (async () => {
+        try {
+          const res = await this.#apiFetch('/v1/predict/word', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ chatId, before: query.before, prefix: query.prefix }),
+            signal: abort.signal,
+          });
+          if (!res.ok || expectedGen !== this.#llmGen || abort.signal.aborted) return;
+          const data = await res.json();
+          if (expectedGen !== this.#llmGen || abort.signal.aborted) return;
+          const entry =
+            typeof data?.suffix === 'string' && data.suffix.length > 0
+              ? {
+                  suffix: data.suffix,
+                  confidence:
+                    typeof data?.confidence === 'number' && Number.isFinite(data.confidence)
+                      ? data.confidence
+                      : 0.4,
+                }
+              : null;
+          if (this.#wordBaseCache.size >= CACHE_LIMIT) this.#wordBaseCache.clear();
+          this.#wordBaseCache.set(cacheKey, entry);
+          if (entry) {
+            this.#lastWordBase = {
+              chatId,
+              before: query.before,
+              word: query.prefix + entry.suffix,
+              confidence: entry.confidence,
+            };
+          }
+          this.refresh({ skipLlmSchedule: true });
+        } catch {
+          // Aborted or local base server busy — n-gram continues unaffected.
+        } finally {
+          if (this.#wordBaseInFlight === slot) {
+            this.#wordBaseInFlight = null;
+          }
+        }
+      })();
+    }, delay);
   }
 
   #cancelPendingReply() {
@@ -914,6 +1090,7 @@ export class WordPredictController {
     // 2. Check while-typing continuation suggestion from local Gemma-3-1B.
     const s = this.#llmSuggestion;
     if (!s || s.chatId !== chatId || s.gen !== this.#llmGen) return null;
+    if (s.mode !== 'reply' && beforeCaret.length === 0) return null;
     if (beforeCaret.length >= s.fullText.length) return null;
     if (beforeCaret.length > 0 && !s.fullText.toLocaleLowerCase().startsWith(beforeCaret.toLocaleLowerCase())) {
       return null;
@@ -927,15 +1104,22 @@ export class WordPredictController {
     return `${backendTag}\u0000${chatId}\u0000${text}`;
   }
 
-  #applyStreamedSuggestion(chatId, reqText, suffix, mode, expectedGen, modelName) {
+  #applyStreamedSuggestion(chatId, reqText, suffix, mode, expectedGen, modelName, source = null) {
     if (expectedGen !== this.#llmGen) return;
-    if (modelName && (!this.#llmStatus.available || this.#llmStatus.model !== modelName)) {
-      this.#llmStatus.available = true;
-      this.#llmStatus.model = String(modelName);
-      this.#emitMetrics();
+    if (modelName) {
+      if (source === 'fast-api') {
+        if (!this.#fastApiStatus.available || this.#fastApiStatus.model !== modelName) {
+          this.#fastApiStatus = { available: true, model: String(modelName) };
+          this.#emitMetrics();
+        }
+      } else if (!this.#llmStatus.available || this.#llmStatus.model !== modelName) {
+        this.#llmStatus.available = true;
+        this.#llmStatus.model = String(modelName);
+        this.#emitMetrics();
+      }
     }
     if (!suffix) return;
-    // Never overwrite richer AGY multi-alternative reply choices on an empty composer with a local reply stream.
+    // Never overwrite richer multi-alternative reply choices on an empty composer with a local reply stream.
     if (
       reqText.length === 0 &&
       this.#replyChoices &&
@@ -949,6 +1133,10 @@ export class WordPredictController {
     const curText = this.#input?.value ?? '';
     const curCaret = this.#input?.selectionStart ?? curText.length;
     const curBefore = curText.slice(0, curCaret);
+    // Never apply a continuation stream after the user deleted text below reqText or emptied the composer.
+    if (reqText.length > 0 && curBefore.length < reqText.length) {
+      return;
+    }
     if (
       (this.#input?.selectionEnd ?? curCaret) === curCaret &&
       isAtEndOfLine(curText, curCaret) &&
@@ -984,7 +1172,7 @@ export class WordPredictController {
       if (expectedGen !== this.#llmGen || abort.signal.aborted) return null;
       const suffix = typeof data?.suffix === 'string' && data.suffix.length > 0 ? data.suffix : null;
       if (suffix) {
-        this.#applyStreamedSuggestion(chatId, reqText, suffix, data?.mode ?? (reqText ? 'continue' : 'reply'), expectedGen, data?.model);
+        this.#applyStreamedSuggestion(chatId, reqText, suffix, data?.mode ?? (reqText ? 'continue' : 'reply'), expectedGen, data?.model, data?.source ?? null);
       }
       return suffix ? { suffix, choices: reqText.length === 0 ? [suffix] : [] } : null;
     }
@@ -995,6 +1183,7 @@ export class WordPredictController {
     let finalSuffix = null;
     let finalMode = reqText.length === 0 ? 'reply' : 'continue';
     let finalModel = null;
+    let finalSource = null;
 
     try {
       while (true) {
@@ -1024,16 +1213,17 @@ export class WordPredictController {
               continue;
             }
             if (ev?.model) finalModel = String(ev.model);
+            if (ev?.source) finalSource = String(ev.source);
             if (ev?.mode) finalMode = ev.mode === 'reply' ? 'reply' : 'continue';
             const suffix = typeof ev?.suffix === 'string' && ev.suffix.length > 0 ? ev.suffix : null;
             if (ev?.done === true) {
               finalSuffix = suffix;
               if (suffix) {
-                this.#applyStreamedSuggestion(chatId, reqText, suffix, finalMode, expectedGen, finalModel);
+                this.#applyStreamedSuggestion(chatId, reqText, suffix, finalMode, expectedGen, finalModel, finalSource);
               }
             } else if (suffix) {
               finalSuffix = suffix;
-              this.#applyStreamedSuggestion(chatId, reqText, suffix, finalMode, expectedGen, finalModel);
+              this.#applyStreamedSuggestion(chatId, reqText, suffix, finalMode, expectedGen, finalModel, finalSource);
             }
           }
         }
@@ -1122,17 +1312,14 @@ export class WordPredictController {
       return;
     }
 
-    if (backendForReq === 'local') {
+    if (backendForReq === 'local' && !this.#fastApiStatus.available) {
       this.#launchContinueStream(chatId, expectedGen, { allowEmpty: true });
       return;
     }
 
-    // Cold AGY reply lane: launch AGY on isolated #replyInFlight AND kick off a fast local Gemma-3-1B
-    // stream (~250ms) so the empty composer gets an immediate ghost instead of waiting 3.5s!
-    if (this.#llmStatus.available && !this.#continueInFlight && (this.#input?.value?.length ?? 0) === 0) {
-      this.#launchContinueStream(chatId, expectedGen, { allowEmpty: true });
-    }
-
+    // Reply lane: wait for the single authoritative /v1/predict response (which handles
+    // server-side fallback to local Gemma if needed) instead of flashing a throwaway
+    // single local chip that gets yanked away moments later by multi-choice replies.
     this.#cancelPendingReply();
     const abort = new AbortController();
     const slot = { chatId, gen: expectedGen, abort };
@@ -1143,7 +1330,7 @@ export class WordPredictController {
         const res = await this.#apiFetch('/v1/predict', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ chatId, draft: '', replyBackend: 'agy' }),
+          body: JSON.stringify({ chatId, draft: '', replyBackend: backendForReq }),
           signal: abort.signal,
         });
         if (!res.ok) return;
@@ -1156,10 +1343,6 @@ export class WordPredictController {
         if (this.#llmCache.size >= LLM_CACHE_LIMIT) this.#llmCache.clear();
         this.#llmCache.set(cacheKey, suffix ? { suffix, choices } : null);
 
-        if (data?.source === 'agy' && data?.model && (!this.#llmStatus.agy.available || this.#llmStatus.agy.model !== data.model)) {
-          this.#llmStatus.agy = { available: true, model: String(data.model), effort: this.#llmStatus.agy.effort || 'low' };
-          this.#emitMetrics();
-        }
 
         if (choices.length > 0 || suffix) {
           const allChoices = choices.length > 0 ? choices : [suffix];
@@ -1177,7 +1360,7 @@ export class WordPredictController {
           }
         }
       } catch {
-        // Aborted or AGY unavailable — local lane already handled it.
+        // Aborted or reply backend unavailable — local lane already handled it.
       } finally {
         if (this.#replyInFlight === slot) {
           this.#replyInFlight = null;
@@ -1196,31 +1379,35 @@ export class WordPredictController {
       this.#launchReplyLane(chatId, expectedGen);
       return;
     }
-    if (text.length === 1) return;
+    const useFastApi = this.#fastApiStatus.available === true;
+    if (text.length < (useFastApi ? 3 : 2)) return;
 
     const cacheKey = `local\u0000${chatId}\u0000${text}`;
     if (this.#llmDismissedKey === cacheKey) return;
     if (this.#llmCache.has(cacheKey)) {
       const cached = this.#llmCache.get(cacheKey);
       if (cached?.suffix) {
-        this.#llmSuggestion = {
-          chatId,
-          fullText: text + cached.suffix,
-          mode: 'continue',
-          gen: expectedGen,
-        };
+        this.#applyStreamedSuggestion(chatId, text, cached.suffix, 'continue', expectedGen, null);
+        return true;
       }
-      return;
+      return false;
     }
 
-    // Isolated while-typing lane: NEVER blocked by #replyInFlight (AGY).
+    // Isolated while-typing lane: NEVER blocked by #replyInFlight.
     if (
       this.#continueInFlight &&
       this.#continueInFlight.chatId === chatId &&
       this.#continueInFlight.gen === expectedGen
     ) {
-      // Only keep an active stream if it was a real non-empty continuation that still prefixes live text.
+      const divergedPartial =
+        this.#llmSuggestion &&
+        this.#llmSuggestion.chatId === chatId &&
+        this.#llmSuggestion.gen === expectedGen &&
+        !this.#llmSuggestion.fullText.toLocaleLowerCase().startsWith(text.toLocaleLowerCase());
+      // Only keep an active stream if it was a real non-empty continuation that still prefixes live text
+      // and has not already emitted a diverged partial.
       if (
+        !divergedPartial &&
         this.#continueInFlight.draft.length > 0 &&
         text.toLocaleLowerCase().startsWith(this.#continueInFlight.draft.toLocaleLowerCase())
       ) {
@@ -1236,11 +1423,13 @@ export class WordPredictController {
       this.#continueDebounceTimer = null;
     }
     const endsWithSpace = /\s$/u.test(text);
+    const spaceTable = useFastApi ? FAST_API_DEBOUNCE_SPACE_MS : LLM_DEBOUNCE_SPACE_MS;
+    const wordTable = useFastApi ? FAST_API_DEBOUNCE_WORD_MS : LLM_DEBOUNCE_WORD_MS;
     const delay = immediate
       ? 0
       : endsWithSpace
-        ? (LLM_DEBOUNCE_SPACE_MS[this.#sensitivity] ?? 40)
-        : (LLM_DEBOUNCE_WORD_MS[this.#sensitivity] ?? 75);
+        ? (spaceTable[this.#sensitivity] ?? (useFastApi ? 130 : 40))
+        : (wordTable[this.#sensitivity] ?? (useFastApi ? 190 : 75));
     if (delay === 0) {
       this.#launchContinueStream(chatId, expectedGen);
     } else {
@@ -1266,19 +1455,25 @@ export class WordPredictController {
     this.#scheduleLlm(chatId, '', 0, this.#rev, true);
   }
 
-  /** Silently warm server & client AGY reply cache on chat-row hover so clicking shows 1/3 at 0 ms. */
-  prefetchReply(chatId) {
-    if (typeof this.#apiFetch !== 'function' || !chatId || this.#replyBackend !== 'agy') return;
-    if (!this.#llmStatus.agy.available) return;
-    const cacheKey = `agy\u0000${chatId}\u0000`;
-    if (this.#llmCache.has(cacheKey)) return;
+  /** Silently warm server & client reply cache on hover, list load, or inbound WS so opening shows chips at 0 ms. */
+  prefetchReply(chatId, { force = false } = {}) {
+    if (typeof this.#apiFetch !== 'function' || !chatId) return;
+    const canFast = this.#fastApiStatus.available === true;
+    if (!canFast) return;
+    const backendForReq = this.#replyBackend;
+    const cacheKey = `${backendForReq}\u0000${chatId}\u0000`;
+    if (force) {
+      this.#llmCache.delete(cacheKey);
+    } else if (this.#llmCache.has(cacheKey)) {
+      return;
+    }
     const now = Date.now();
-    if (now - (this.#prefetchTimes.get(chatId) ?? 0) < PREFETCH_COOLDOWN_MS) return;
+    if (!force && now - (this.#prefetchTimes.get(chatId) ?? 0) < PREFETCH_COOLDOWN_MS) return;
     this.#prefetchTimes.set(chatId, now);
     void this.#apiFetch('/v1/predict', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ chatId, draft: '', replyBackend: 'agy' }),
+      body: JSON.stringify({ chatId, draft: '', replyBackend: backendForReq }),
     })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
@@ -1320,10 +1515,52 @@ export class WordPredictController {
     this.#ghostInnerEl.style.transform = `translate(${-this.#input.scrollLeft}px, ${-this.#input.scrollTop}px)`;
   }
 
+  getSuggestionView() {
+    const current = this.#ghost;
+    if (!current) return null;
+    const chatId = this.#getChatId?.() ?? '';
+    if (current.beforeCaret.length === 0) {
+      const rc = this.#replyChoices;
+      if (rc && rc.chatId === chatId && rc.gen === this.#llmGen && rc.choices.length > 0) {
+        return {
+          mode: 'reply',
+          source: current.source,
+          activeIndex: rc.index,
+          items: rc.choices.map((text, index) => ({
+            label: formatTouchChipLabel('', text),
+            suffix: text,
+            choiceIndex: index,
+          })),
+        };
+      }
+      const label = formatTouchChipLabel('', current.suffix);
+      return label
+        ? {
+            mode: 'reply',
+            source: current.source,
+            activeIndex: 0,
+            items: [{ label, suffix: current.suffix, choiceIndex: 0 }],
+          }
+        : null;
+    }
+    const label = formatTouchChipLabel(current.beforeCaret, current.suffix);
+    return label
+      ? {
+          mode: 'continue',
+          source: current.source,
+          activeIndex: 0,
+          items: [{ label, suffix: current.suffix, choiceIndex: current.choiceIndex ?? 0 }],
+        }
+      : null;
+  }
+
   #renderGhost(next) {
     this.#ghost = next;
+    const view = this.getSuggestionView();
+    this.#onSuggestionChange?.(view);
     if (!this.#ghostEl || !this.#ghostPrefixEl || !this.#ghostSuffixEl) return;
-    if (!next) {
+    const suppressInline = !next || this.#isTouchMode?.() || (Boolean(this.#onSuggestionChange) && next.beforeCaret.length === 0);
+    if (suppressInline) {
       this.#ghostEl.hidden = true;
       this.#ghostPrefixEl.textContent = '';
       this.#ghostSuffixEl.textContent = '';
@@ -1363,6 +1600,8 @@ export class WordPredictController {
       this.#renderGhost(null);
       return;
     }
+    const prevDraft = this.#lastDraft;
+    const wasDeleted = text.length < prevDraft.length;
     if (text !== this.#lastDraft || start !== this.#lastCaret) {
       this.#lastDraft = text;
       this.#lastCaret = start;
@@ -1370,6 +1609,21 @@ export class WordPredictController {
       if (this.#llmDismissedKey && !this.#llmDismissedKey.endsWith(`\u0000${text}`)) {
         this.#llmDismissedKey = null;
       }
+    }
+
+    if (wasDeleted) {
+      this.#cancelPendingContinue();
+      this.#lastWordBase = null;
+      if (this.#llmSuggestion && (this.#llmSuggestion.mode !== 'reply' || text.length === 0)) {
+        this.#llmSuggestion = null;
+      }
+      if (text.length === 0) {
+        this.#cancelPendingReply();
+        this.#replyChoices = null;
+      }
+      this.#engine.clearDisplayed();
+      this.#renderGhost(null);
+      return;
     }
 
     const chatId = this.#getChatId?.() ?? '';
@@ -1402,18 +1656,49 @@ export class WordPredictController {
       return;
     }
 
-    // 3. Schedule debounced local LLM multi-word continuation in parallel while WASM n-gram answers at 0 ms!
-    if (!skipLlmSchedule && chatId && isAtEndOfLine(text, start)) {
-      this.#scheduleLlm(chatId, text, start, this.#rev, false);
+    // 3. While typing:
+    // - When fastApi (e.g. Fireworks UltraFast) is active, schedule debounced multi-word SSE
+    //   continuations in parallel while WASM n-gram renders 0-ms single-word ghosts immediately.
+    // - Otherwise, when a local base word LLM is available, blend 70/30 with WASM personal n-gram.
+    if (!skipLlmSchedule && chatId && this.#fastApiStatus.available && isAtEndOfLine(text, start)) {
+      if (this.#scheduleLlm(chatId, text, start, this.#rev, false)) {
+        return;
+      }
     }
 
-    const hit = this.#engine.resolve(text, start, this.#rev, true);
-    if (!hit) {
+    const ngramHit = this.#engine.resolve(text, start, this.#rev, true);
+    const activeQuery = ngramHit?.query ?? this.#engine.getCurrentQuery();
+    let baseHit = null;
+    if (activeQuery && chatId && !this.#fastApiStatus.available && this.#wordBaseStatus.available) {
+      const wbKey = `${chatId}\u0000${activeQuery.before}\u0000${activeQuery.prefix}`;
+      if (this.#wordBaseCache.has(wbKey)) {
+        baseHit = this.#wordBaseCache.get(wbKey);
+      } else {
+        const projected = this.#projectWordBase(chatId, activeQuery);
+        if (projected) {
+          // Keep typing through an already-predicted base word at 0 ms with zero flicker and no redundant HTTP call.
+          baseHit = projected;
+          this.#cancelPendingContinue();
+        } else if (!skipLlmSchedule) {
+          this.#scheduleWordBase(chatId, activeQuery);
+        }
+      }
+    } else if (!activeQuery) {
+      this.#lastWordBase = null;
+    }
+
+    const blendThreshold = Math.min(BLEND_SHOW_THRESHOLD, sensitivityToThreshold(this.#sensitivity) * NGRAM_BLEND_WEIGHT);
+    const blended = blendPredictions(
+      ngramHit ? { suffix: ngramHit.suffix, confidence: ngramHit.confidence } : null,
+      baseHit,
+      { threshold: blendThreshold },
+    );
+    if (!blended || !activeQuery) {
       this.#renderGhost(null);
       return;
     }
     // Count each unique word slot once while typing through a projected suggestion.
-    const wordSlotKey = `${hit.query.before}\u0000${hit.query.wordStart}`;
+    const wordSlotKey = `${activeQuery.before}\u0000${activeQuery.wordStart}`;
     if (wordSlotKey !== this.#lastCountedWordSlot) {
       this.#lastCountedWordSlot = wordSlotKey;
       this.#metrics.shown += 1;
@@ -1421,9 +1706,9 @@ export class WordPredictController {
       this.#emitMetrics();
     }
     this.#renderGhost({
-      suffix: hit.suffix,
-      caret: hit.query.caret,
-      beforeCaret: text.slice(0, hit.query.caret),
+      suffix: blended.suffix,
+      caret: activeQuery.caret,
+      beforeCaret: text.slice(0, activeQuery.caret),
       source: 'ngram',
     });
   }
@@ -1441,6 +1726,7 @@ export class WordPredictController {
     }
     this.#llmSuggestion = null;
     this.#replyChoices = null;
+    this.#lastWordBase = null;
     this.#engine.dismiss();
     this.#renderGhost(null);
   }
@@ -1457,6 +1743,8 @@ export class WordPredictController {
     this.#llmSuggestion = null;
     this.#replyChoices = null;
     this.#llmDismissedKey = null;
+    this.#wordBaseCache.clear();
+    this.#lastWordBase = null;
     this.#lastDraft = '';
     this.#lastCaret = -1;
     this.#rev = 0;
@@ -1472,6 +1760,8 @@ export class WordPredictController {
     this.#replyChoices = null;
     this.#llmDismissedKey = null;
     this.#llmCache.clear();
+    this.#wordBaseCache.clear();
+    this.#lastWordBase = null;
     this.#lastCountedWordSlot = '';
     this.#engine.observeSubmitted(text);
     this.#renderGhost(null);
@@ -1494,6 +1784,32 @@ export class WordPredictController {
     if (typeof this.#backend.wipe === 'function') {
       this.#backend.wipe();
     }
+  }
+
+  acceptChoice(choiceIndex = 0) {
+    const current = this.#ghost;
+    if (!current || this.#composing || !this.#isEligible()) return false;
+    const chatId = this.#getChatId?.() ?? '';
+    if (
+      current.beforeCaret.length === 0 &&
+      this.#replyChoices &&
+      this.#replyChoices.chatId === chatId &&
+      this.#replyChoices.gen === this.#llmGen &&
+      Number.isInteger(choiceIndex) &&
+      choiceIndex >= 0 &&
+      choiceIndex < this.#replyChoices.choices.length
+    ) {
+      const chosen = this.#replyChoices.choices[choiceIndex];
+      if (!chosen) return false;
+      this.#replyChoices.index = choiceIndex;
+      this.#ghost = {
+        ...current,
+        suffix: chosen,
+        choiceIndex,
+        choiceCount: this.#replyChoices.choices.length,
+      };
+    }
+    return this.accept({ wordOnly: false });
   }
 
   accept({ wordOnly = false } = {}) {
@@ -1534,6 +1850,8 @@ export class WordPredictController {
     if (!document.execCommand?.('insertText', false, insertion)) {
       input.setRangeText(insertion, liveCaret, liveCaret, 'end');
     }
+    this.#lastDraft = input.value;
+    this.#lastCaret = input.selectionStart ?? input.value.length;
     this.#onAccepted?.();
     return true;
   }

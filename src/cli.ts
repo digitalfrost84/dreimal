@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 import { AuthEngine } from './auth.ts';
 import { loadDaemonConfig, toAuthConfig } from './config.ts';
+import { FastApiPredictService } from './fast-predict.ts';
 import { CoreMetaStore } from './meta-store.ts';
 import type { ThreemaRuntime } from './runtime-types.ts';
 import { ThreemaCoreServer } from './server.ts';
@@ -83,6 +84,7 @@ async function main(): Promise<void> {
         connectTimeoutMs: config.dictation?.connectTimeoutMs,
         drainTimeoutMs: config.dictation?.drainTimeoutMs,
     });
+    const fastPredict = new FastApiPredictService(config.predict);
     const server = new ThreemaCoreServer({
         host: config.host,
         port: config.port,
@@ -91,6 +93,8 @@ async function main(): Promise<void> {
         runtime,
         dictation,
         dictationConfigStore,
+        fastPredict,
+        predictDisabled: config.predict?.enabled !== true,
         displayName: config.displayName,
         webDir: config.webDir ?? defaultWebDir,
     });

@@ -380,12 +380,15 @@ describe('Slice 1: Message Actions HTTP API (security, validation, mutations, ca
         const assistHdr = { authorization: `Bearer ${h.assistToken}`, 'content-type': 'application/json' };
 
         try {
-            // Assist token MUST be denied on all 4 mutation endpoints
+            // Assist token MUST be denied on all 5 mutation endpoints & starred listing
+            const assistStarList = await fetch(`${base}/v1/starred-messages`, { headers: assistHdr });
+            assert.equal(assistStarList.status, 403, 'Expected 403 for assist on GET /v1/starred-messages');
             for (const [method, url, body] of [
                 ['POST', '/v1/conversations/contact:DOM11111/messages/1001/reactions', { emoji: '👍' }],
                 ['PATCH', '/v1/conversations/contact:DOM11111/messages/1002', { text: 'edited' }],
                 ['DELETE', '/v1/conversations/contact:DOM11111/messages/1002?scope=local', undefined],
                 ['POST', '/v1/conversations/contact:DOM11111/messages/1001/forward', { targetChatIds: ['contact:BJO22222'] }],
+                ['POST', '/v1/conversations/contact:DOM11111/messages/1001/star', { starred: true }],
             ] as const) {
                 const res = await fetch(`${base}${url}`, {
                     method,
@@ -474,7 +477,33 @@ describe('Slice 1: Message Actions HTTP API (security, validation, mutations, ca
             assert.equal(fwd.status, 200);
             assert.deepEqual((await fwd.json()).forwardedTo, ['contact:BJO22222']);
 
+            // Starred messages: reject bad payload, star -> list -> delete local auto-cleans star
+            const badStar = await fetch(`${base}/v1/conversations/contact:DOM11111/messages/1001/star`, {
+                method: 'POST',
+                headers: webHdr,
+                body: JSON.stringify({ starred: 'yes' }),
+            });
+            assert.equal(badStar.status, 400);
+
+            const starOn = await fetch(`${base}/v1/conversations/contact:DOM11111/messages/1001/star`, {
+                method: 'POST',
+                headers: webHdr,
+                body: JSON.stringify({
+                    starred: true,
+                    senderName: 'Alice',
+                    textPreview: 'Hallo Alex, wie geht es?',
+                    messageCreatedAt: '2026-12-13T15:59:00.000Z',
+                }),
+            });
+            assert.equal(starOn.status, 200);
+            assert.equal((await starOn.json()).starred, true);
+
+            const starredList1 = await (await fetch(`${base}/v1/starred-messages`, { headers: webHdr })).json();
+            assert.equal(starredList1.starred.length, 1);
+            assert.equal(starredList1.starred[0].messageId, '1001');
+
             // Prime message cache, then locally delete 1001 and confirm cache does NOT resurrect it
+            // and the orphaned star is also cleaned up
             const beforeDel = await (await fetch(`${base}/v1/conversations/contact:DOM11111/messages?limit=50`, { headers: webHdr })).json();
             assert.equal(beforeDel.messages.length, 2);
 
@@ -489,6 +518,8 @@ describe('Slice 1: Message Actions HTTP API (security, validation, mutations, ca
                 afterDel.messages.map((m: MessageRecord) => m.id),
                 ['1002'],
             );
+            const starredListAfterDel = await (await fetch(`${base}/v1/starred-messages`, { headers: webHdr })).json();
+            assert.equal(starredListAfterDel.starred.length, 0);
         } finally {
             await h.server.close();
             h.meta.close();
@@ -782,6 +813,162 @@ describe('Slice 1: Real Chromium WebGUI E2E (menu, reactions, reply, edit, delet
             await page.click('.msg-row[data-message-id="1003"] a');
             await page.waitForTimeout(150);
             assert.deepEqual(navigatedExternal, ['https://example.com/desktop-test']);
+        } finally {
+            await browser.close();
+            await h.server.close();
+            h.meta.close();
+            fs.rmSync(h.tmpDir, { recursive: true, force: true });
+        }
+    });
+
+    it('supports mobile touch long-press, subtle ⋮ button, bottom-sheet menu, Share Via, Star Message, and Forward without text-selection hijack', async () => {
+        const pwPath =
+            process.env.PLAYWRIGHT_CORE ||
+            path.join(os.homedir(), '.openclaw', 'workspace', 'node_modules', 'playwright', 'index.js');
+        if (!fs.existsSync(pwPath)) {
+            return;
+        }
+        const { chromium } = require(pwPath);
+
+        const h = makeHarness(3000);
+        const { port } = await h.server.start();
+        const base = `http://127.0.0.1:${port}`;
+        const browser = await chromium.launch({ headless: true });
+        const pageErrors: string[] = [];
+        const consoleErrors: string[] = [];
+
+        try {
+            const context = await browser.newContext({
+                viewport: { width: 390, height: 844 },
+                hasTouch: true,
+                isMobile: true,
+                deviceScaleFactor: 2,
+            });
+            await context.addInitScript(() => {
+                const calls: unknown[] = [];
+                (window as unknown as { __sharedPayloads__: unknown[] }).__sharedPayloads__ = calls;
+                Object.defineProperty(navigator, 'share', {
+                    configurable: true,
+                    value: async (data: unknown) => {
+                        calls.push(data);
+                    },
+                });
+            });
+
+            const page = await context.newPage();
+            page.on('pageerror', (err: Error) => pageErrors.push(err.message));
+            page.on('console', (msg: { type: () => string; text: () => string }) => {
+                if (msg.type() === 'error') consoleErrors.push(msg.text());
+            });
+
+            await page.goto(base, { waitUntil: 'networkidle' });
+            await page.fill('#token-input', h.webToken);
+            await page.click('#login-submit');
+            await page.waitForSelector('.chat-row');
+            consoleErrors.length = 0;
+            await page.click('.chat-row[data-chat-id="contact:DOM11111"]');
+            await page.waitForSelector('.msg-row[data-message-id="1001"]');
+
+            // 1. Mobile layout invariants: zero horizontal overflow, user-select: none on touch bubble,
+            //    compact ⋮ button visible while react/reply quick buttons stay hidden on hover:none.
+            const layout = await page.evaluate(() => {
+                const row = document.querySelector('.msg-row[data-message-id="1001"]');
+                const bubbleText = row?.querySelector('.bubble-text');
+                const moreBtn = row?.querySelector('.msg-hover-btn-more');
+                const reactBtn = row?.querySelector('.msg-hover-btn-react');
+                const replyBtn = row?.querySelector('.msg-hover-btn-reply');
+                return {
+                    scrollWidth: document.documentElement.scrollWidth,
+                    innerWidth: window.innerWidth,
+                    userSelect: bubbleText ? getComputedStyle(bubbleText).userSelect : '',
+                    moreVisible: Boolean(moreBtn && getComputedStyle(moreBtn).display !== 'none' && moreBtn.getBoundingClientRect().width >= 24),
+                    reactHidden: Boolean(!reactBtn || getComputedStyle(reactBtn).display === 'none'),
+                    replyHidden: Boolean(!replyBtn || getComputedStyle(replyBtn).display === 'none'),
+                };
+            });
+            assert.ok(layout.scrollWidth <= layout.innerWidth, `Mobile horizontal overflow: ${layout.scrollWidth} > ${layout.innerWidth}`);
+            assert.equal(layout.userSelect, 'none', 'Touch bubble text must suppress accidental text-selection hijack');
+            assert.equal(layout.moreVisible, true, 'Subtle ⋮ action trigger must be reachable on touch screens');
+            assert.equal(layout.reactHidden, true, 'React icon should be collapsed into ⋮ sheet on hover:none');
+            assert.equal(layout.replyHidden, true, 'Reply icon should be collapsed into ⋮ sheet on hover:none');
+
+            // 2. Real touch long-press via CDP (touchStart -> hold 460ms -> touchEnd) MUST open bottom sheet
+            //    and STAY open after finger lifts, with zero text selected!
+            const cdp = await context.newCDPSession(page);
+            const bubbleBox = await page.locator('.msg-row[data-message-id="1001"] .bubble').boundingBox();
+            assert.ok(bubbleBox, 'Bubble 1001 boundingBox missing');
+            const tx = Math.round(bubbleBox.x + bubbleBox.width / 2);
+            const ty = Math.round(bubbleBox.y + bubbleBox.height / 2);
+            await cdp.send('Input.dispatchTouchEvent', {
+                type: 'touchStart',
+                touchPoints: [{ x: tx, y: ty, id: 1 }],
+            });
+            await page.waitForTimeout(460);
+            await cdp.send('Input.dispatchTouchEvent', {
+                type: 'touchEnd',
+                touchPoints: [],
+            });
+            await page.waitForTimeout(160);
+
+            const sheetState = await page.evaluate(() => {
+                const pop = document.getElementById('msg-context-popover');
+                const open = Boolean(pop?.matches(':popover-open'));
+                const rect = pop?.getBoundingClientRect();
+                const actions = [...document.querySelectorAll('#msg-context-items button[data-action]')].map((b) =>
+                    b.getAttribute('data-action'),
+                );
+                return {
+                    open,
+                    selection: window.getSelection()?.toString() || '',
+                    bottom: rect ? Math.round(rect.bottom) : 0,
+                    width: rect ? Math.round(rect.width) : 0,
+                    innerHeight: window.innerHeight,
+                    innerWidth: window.innerWidth,
+                    actions,
+                    quickRxCount: document.querySelectorAll('#msg-context-reactions .msg-quick-rx-btn').length,
+                };
+            });
+            assert.equal(sheetState.open, true, 'Long-press bottom sheet must remain open after finger lifts');
+            assert.equal(sheetState.selection, '', 'Long-press must not leave browser text selection');
+            assert.ok(Math.abs(sheetState.bottom - sheetState.innerHeight) <= 2, `Bottom sheet should sit flush at bottom (${sheetState.bottom} vs ${sheetState.innerHeight})`);
+            assert.ok(sheetState.width >= sheetState.innerWidth - 2, `Bottom sheet should span mobile width (${sheetState.width} vs ${sheetState.innerWidth})`);
+            assert.ok(sheetState.quickRxCount >= 6, 'Quick reaction smileys must appear at top of mobile sheet');
+            for (const act of ['reply', 'forward', 'copy', 'share', 'star', 'info', 'delete']) {
+                assert.ok(sheetState.actions.includes(act), `Expected action "${act}" in mobile sheet, got: ${sheetState.actions.join(', ')}`);
+            }
+
+            // 3. Share Via invokes navigator.share with message text
+            await page.click('#msg-context-items button[data-action="share"]');
+            const shared = await page.evaluate(() => (window as unknown as { __sharedPayloads__: unknown[] }).__sharedPayloads__);
+            assert.deepEqual(shared, [{ text: 'Hallo Alex, wie geht es?' }]);
+
+            // 4. Tap ⋮ button -> Star Message -> verify ★ badge on bubble & Starred Messages dialog jump
+            await page.locator('.msg-row[data-message-id="1001"] .msg-hover-btn-more').click();
+            await page.waitForSelector('#msg-context-popover:popover-open');
+            await page.click('#msg-context-items button[data-action="star"]');
+            await page.waitForSelector('.msg-row[data-message-id="1001"] .bubble-star-badge');
+
+            // Back to chat list on mobile -> open Starred Messages dialog -> jump back to message 1001
+            await page.click('#back-btn');
+            await page.waitForSelector('#starred-btn.has-starred');
+            await page.click('#starred-btn');
+            await page.waitForSelector('#starred-dialog[open]');
+            await page.click('#starred-list .starred-row[data-message-id="1001"] .starred-row-main');
+            await page.waitForSelector('.msg-row[data-message-id="1001"]');
+            assert.equal(await page.locator('#starred-dialog').getAttribute('open'), null);
+
+            // 5. Forward from mobile ⋮ button to Bob
+            await page.locator('.msg-row[data-message-id="1001"] .msg-hover-btn-more').click();
+            await page.waitForSelector('#msg-context-popover:popover-open');
+            await page.click('#msg-context-items button[data-action="forward"]');
+            await page.waitForSelector('#msg-forward-dialog[open]');
+            await page.click('.forward-row[data-chat-id="contact:BJO22222"]');
+            await page.click('#msg-forward-submit');
+            await page.waitForFunction(() => !document.getElementById('msg-forward-dialog')?.hasAttribute('open'));
+            assert.equal(h.runtime.forwardedCalls.length, 1);
+
+            assert.deepEqual(pageErrors, [], `Unexpected mobile page errors: ${pageErrors.join('; ')}`);
+            assert.deepEqual(consoleErrors, [], `Unexpected mobile console errors: ${consoleErrors.join('; ')}`);
         } finally {
             await browser.close();
             await h.server.close();

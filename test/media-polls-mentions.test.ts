@@ -19,7 +19,7 @@ import type {
     RuntimeStatus,
     ThreemaRuntime,
 } from '../src/runtime-types.ts';
-import { ThreemaCoreServer } from '../src/server.ts';
+import { ThreemaCoreServer, buildContentDisposition } from '../src/server.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -106,6 +106,22 @@ class Slice2MockRuntime implements ThreemaRuntime {
                 renderingType: 'sticker',
             },
             status: { createdAt: '2026-12-13T16:04:00.000Z' },
+        },
+        {
+            id: '5005',
+            chatId: 'group:uid:42',
+            ordinal: 5,
+            kind: 'regular',
+            direction: 'inbound',
+            sender: { type: 'contact', identity: 'DOM11111', name: 'Alice' },
+            file: {
+                type: 'file',
+                name: 'Elektroplanung Neubau – KNX & Home Assistant.md',
+                mediaType: 'text/markdown',
+                sizeInBytes: 30_720,
+                syncState: 'synced',
+            },
+            status: { createdAt: '2026-12-13T16:05:00.000Z' },
         },
     ];
 
@@ -202,6 +218,13 @@ class Slice2MockRuntime implements ThreemaRuntime {
                 fileName: 'sticker.png',
             };
         }
+        if (messageId === '5005') {
+            return {
+                bytes: Buffer.from('# Elektroplanung Neubau – KNX & Home Assistant\n', 'utf8'),
+                mediaType: 'text/markdown',
+                fileName: 'Elektroplanung Neubau – KNX & Home Assistant.md',
+            };
+        }
         return { bytes: new Uint8Array([0, 0, 0, 0]), mediaType: 'application/octet-stream' };
     }
     public onEvent(listener: (ev: RuntimeEvent) => void): () => void {
@@ -240,6 +263,55 @@ function makeHarness() {
 }
 
 describe('Slice 2: Polls API + Inline Media, Stickers, Emoji Picker, and @Mentions', () => {
+    it('serves media with Unicode filenames via RFC 5987 Content-Disposition and supports ?download=1', async () => {
+        const mdName = 'Elektroplanung Neubau – KNX & Home Assistant.md';
+        assert.equal(
+            buildContentDisposition('attachment', mdName),
+            `attachment; filename="Elektroplanung Neubau - KNX & Home Assistant.md"; filename*=UTF-8''Elektroplanung%20Neubau%20%E2%80%93%20KNX%20%26%20Home%20Assistant.md`,
+        );
+        assert.equal(buildContentDisposition('inline', undefined), null);
+        assert.equal(buildContentDisposition('attachment', undefined), 'attachment');
+        assert.equal(
+            buildContentDisposition('attachment', '..'),
+            `attachment; filename="attachment"; filename*=UTF-8''attachment`,
+        );
+        assert.equal(
+            buildContentDisposition('attachment', 'Übersicht (2026) "neu"\r\n/a\\b.pdf'),
+            `attachment; filename="_bersicht (2026) _neu____a_b.pdf"; filename*=UTF-8''%C3%9Cbersicht%20%282026%29%20%22neu%22___a_b.pdf`,
+        );
+
+        const h = makeHarness();
+        const { port } = await h.server.start();
+        const base = `http://127.0.0.1:${port}`;
+        const webHdr = { authorization: `Bearer ${h.webToken}` };
+
+        try {
+            const inlineRes = await fetch(`${base}/v1/conversations/group:uid:42/messages/5005/media`, {
+                headers: webHdr,
+            });
+            assert.equal(inlineRes.status, 200);
+            assert.equal(
+                inlineRes.headers.get('content-disposition'),
+                `inline; filename="Elektroplanung Neubau - KNX & Home Assistant.md"; filename*=UTF-8''Elektroplanung%20Neubau%20%E2%80%93%20KNX%20%26%20Home%20Assistant.md`,
+            );
+            assert.equal(await inlineRes.text(), '# Elektroplanung Neubau – KNX & Home Assistant\n');
+
+            const dlRes = await fetch(`${base}/v1/conversations/group:uid:42/messages/5005/media?download=1`, {
+                headers: webHdr,
+            });
+            assert.equal(dlRes.status, 200);
+            assert.equal(
+                dlRes.headers.get('content-disposition'),
+                `attachment; filename="Elektroplanung Neubau - KNX & Home Assistant.md"; filename*=UTF-8''Elektroplanung%20Neubau%20%E2%80%93%20KNX%20%26%20Home%20Assistant.md`,
+            );
+            assert.equal(await dlRes.text(), '# Elektroplanung Neubau – KNX & Home Assistant\n');
+        } finally {
+            await h.server.close();
+            h.meta.close();
+            fs.rmSync(h.tmpDir, { recursive: true, force: true });
+        }
+    });
+
     it('enforces webgui scope and validation on polls create/vote/close', async () => {
         const h = makeHarness();
         const { port } = await h.server.start();
@@ -306,12 +378,16 @@ describe('Slice 2: Polls API + Inline Media, Stickers, Emoji Picker, and @Mentio
         const h = makeHarness();
         const { port } = await h.server.start();
         const base = `http://127.0.0.1:${port}`;
-        const browser = await chromium.launch({ headless: true });
+        const browser = await chromium.launch({
+            headless: true,
+            env: { ...process.env, LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8' },
+        });
         const pageErrors: string[] = [];
         const consoleErrors: string[] = [];
 
         try {
-            const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
+            const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, acceptDownloads: true });
+            const page = await context.newPage();
             page.on('pageerror', (err: Error) => pageErrors.push(err.message));
             page.on('console', (msg: { type: () => string; text: () => string }) => {
                 if (msg.type() === 'error') consoleErrors.push(msg.text());
@@ -324,13 +400,31 @@ describe('Slice 2: Polls API + Inline Media, Stickers, Emoji Picker, and @Mentio
             consoleErrors.length = 0;
 
             await page.click('.chat-row[data-chat-id="group:uid:42"]');
-            await page.waitForSelector('.msg-row[data-message-id="5004"]');
+            await page.waitForSelector('.msg-row[data-message-id="5005"]');
 
             // Inline audio & video (lazy + controls + explicit video dimensions)
             assert.equal(await page.locator('audio.bubble-audio-player[controls][loading="lazy"]').count(), 1);
             assert.equal(await page.locator('video.bubble-video-player[controls][loading="lazy"][width="480"][height="270"]').count(), 1);
+            // Audio/video save links request explicit attachment download
+            const audioDlHref = await page.locator('.msg-row[data-message-id="5002"] a.bubble-media-dl').getAttribute('href');
+            assert.ok(audioDlHref?.endsWith('/media?download=1'));
+            const videoDlHref = await page.locator('.msg-row[data-message-id="5003"] a.bubble-media-dl').getAttribute('href');
+            assert.ok(videoDlHref?.endsWith('/media?download=1'));
             // Sticker bubble
             assert.equal(await page.locator('.bubble.bubble-sticker .bubble-sticker-img').count(), 1);
+            // File attachment link uses direct same-origin download (no target="_blank" so WebView2 never denies it)
+            const fileLink = page.locator('.msg-row[data-message-id="5005"] a.bubble-file-link');
+            assert.equal(await fileLink.getAttribute('target'), null);
+            assert.equal(
+                await fileLink.getAttribute('download'),
+                'Elektroplanung Neubau – KNX & Home Assistant.md',
+            );
+            assert.ok((await fileLink.getAttribute('href'))?.endsWith('/media?download=1'));
+            const [download] = await Promise.all([page.waitForEvent('download'), fileLink.click()]);
+            assert.equal(download.suggestedFilename(), 'Elektroplanung Neubau – KNX & Home Assistant.md');
+            const dlPath = await download.path();
+            assert.ok(dlPath, 'expected Chromium download path');
+            assert.equal(fs.readFileSync(dlPath, 'utf8'), '# Elektroplanung Neubau – KNX & Home Assistant\n');
             // Rendered @mentions
             const mentionTexts = await page.locator('.msg-row[data-message-id="5001"] .mention-pill').allTextContents();
             assert.deepEqual(mentionTexts, ['@Alice', '@alle']);

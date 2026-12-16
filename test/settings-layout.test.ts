@@ -498,13 +498,13 @@ describe('Settings Dialog Theme & Font Card Geometry (Chromium)', () => {
             const dictationHidden = await page.evaluate(() => document.getElementById('dictation-subcontrols')!.hidden);
             assert.equal(dictationHidden, true, 'Unconfigured dictation should hide language & cleanup sub-controls');
 
-            await page.click('#word-predict-segmented .seg-btn[data-word-predict="off"]');
-            const wpOffState = await page.evaluate(() => ({
+            // Word prediction defaults to OFF -> sub-controls start hidden
+            const wpDefaultState = await page.evaluate(() => ({
                 sensHidden: document.getElementById('word-predict-sensitivity-segmented')!.hidden,
                 kpiHidden: document.getElementById('word-predict-kpi-row')!.hidden,
             }));
-            assert.equal(wpOffState.sensHidden, true);
-            assert.equal(wpOffState.kpiHidden, true);
+            assert.equal(wpDefaultState.sensHidden, true);
+            assert.equal(wpDefaultState.kpiHidden, true);
 
             await page.click('#word-predict-segmented .seg-btn[data-word-predict="on"]');
             const wpOnState = await page.evaluate(() => ({
@@ -513,6 +513,14 @@ describe('Settings Dialog Theme & Font Card Geometry (Chromium)', () => {
             }));
             assert.equal(wpOnState.sensHidden, false);
             assert.equal(wpOnState.kpiHidden, false);
+
+            await page.click('#word-predict-segmented .seg-btn[data-word-predict="off"]');
+            const wpOffState = await page.evaluate(() => ({
+                sensHidden: document.getElementById('word-predict-sensitivity-segmented')!.hidden,
+                kpiHidden: document.getElementById('word-predict-kpi-row')!.hidden,
+            }));
+            assert.equal(wpOffState.sensHidden, true);
+            assert.equal(wpOffState.kpiHidden, true);
 
             // 4. Account dirty-guard (category switch, Esc, resize preservation, discard, save)
             await page.click('.settings-nav-item[data-settings-nav="account"]');
