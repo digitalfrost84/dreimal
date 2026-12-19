@@ -364,7 +364,7 @@ describe('WebGUI infinite scroll-up, anchor stability, zero-button UX, and local
 
             // 2. Open Alice's 420-message chat
             await page.click(`.chat-row[data-chat-id="${chatId}"]`);
-            await page.waitForSelector('#messages-scroll .msg-row');
+            await page.waitForSelector('#messages-scroll .msg-row:not(.cv-auto)');
 
             // Give predictive prefetch a moment to warm older pages into RAM before scrolling
             await page.waitForTimeout(450);
@@ -542,6 +542,200 @@ describe('WebGUI infinite scroll-up, anchor stability, zero-button UX, and local
             assert.ok(idbCount >= 200, `expected >=200 messages persisted in IndexedDB warm cache, got ${idbCount}`);
 
             assert.deepEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join('; ')}`);
+        } finally {
+            await browser.close();
+            await server.close();
+            meta.close();
+        }
+    });
+
+    it('reveals cached readyOlder messages and jumps to quoted older messages without overshooting', async () => {
+        const chatId = 'contact:ALICE001';
+        const all = makeMessages(chatId, 180);
+        const unitStore = new MessageHistoryStore({ enableIdb: false });
+        unitStore.applyLatestPage(chatId, all.slice(120, 180), { hasMore: true });
+        unitStore.applyOlderPage(chatId, all.slice(60, 120), { hasMore: true, cursorId: all[120]!.id });
+
+        // Target #85 is in readyOlder -> revealCachedMessage moves #73..#120 contiguously into rendered
+        const rev = unitStore.revealCachedMessage(chatId, all[84]!.id, { contextBefore: 12 });
+        assert.equal(rev.found, 'readyOlder');
+        assert.equal(unitStore.getRendered(chatId)[0]!.ordinal, 73);
+        assert.equal(unitStore.getRendered(chatId).at(-1)!.ordinal, 180);
+
+        // applyContextWindow handles both overlapping and disjoint windows cleanly
+        const ctxOverlap = unitStore.applyContextWindow(chatId, all.slice(40, 80), all[50]!.id, { contextBefore: 5 });
+        assert.equal(ctxOverlap.applied, true);
+        assert.equal(ctxOverlap.disjoint, false);
+        assert.ok(unitStore.getRendered(chatId).some((m: MessageRecord) => m.id === all[50]!.id));
+
+        const ctxDisjoint = unitStore.applyContextWindow(chatId, all.slice(0, 20), all[8]!.id, { contextBefore: 5 });
+        assert.equal(ctxDisjoint.applied, true);
+        assert.equal(ctxDisjoint.disjoint, true);
+        assert.equal(unitStore.getRendered(chatId).length, 20);
+
+        // Real Chromium E2E test reproducing tall messages + cv-auto placeholders + quote click from bottom
+        let chromium: {
+            launch: (opts: { headless: boolean; args: string[] }) => Promise<{
+                newContext: (opts: Record<string, unknown>) => Promise<{
+                    newPage: () => Promise<any>;
+                }>;
+                close: () => Promise<void>;
+            }>;
+        };
+        try {
+            const pwPath = path.join(os.homedir(), '.openclaw', 'workspace', 'node_modules', 'playwright');
+            ({ chromium } = require(pwPath));
+        } catch {
+            return;
+        }
+
+        const runtime = new PaginatedMockRuntime({
+            chatId,
+            count: 180,
+            initialWindowCap: 60,
+            olderWindowCap: 60,
+            olderDelayMs: 10,
+        });
+        const msgs = runtime.allMessages.get(chatId)!;
+        // Make intermediate rows much taller than 4.2rem (67px) intrinsic placeholder size (multi-line + media)
+        for (let i = 0; i < msgs.length - 2; i++) {
+            if (i % 2 === 0) {
+                msgs[i] = {
+                    ...msgs[i]!,
+                    text: Array.from({ length: 7 }, (_, l) => `Zeile ${l + 1} von Nachricht #${msgs[i]!.ordinal}`).join('\n'),
+                };
+            }
+        }
+        // Message #95 (yesterday's MP3, initially outside rendered 121..180!)
+        msgs[94] = {
+            ...msgs[94]!,
+            text: undefined,
+            file: {
+                type: 'file',
+                name: 'Rackplatznot-Episode-4.mp3',
+                mediaType: 'audio/mpeg',
+                sizeInBytes: 8_391_680,
+                syncState: 'synced',
+            },
+        };
+        // Message #179 quotes rendered offscreen cv-auto message #138
+        msgs[178] = {
+            ...msgs[178]!,
+            text: 'Antwort auf Nachricht #138',
+            quotedMessageId: msgs[137]!.id,
+            quote: {
+                id: msgs[137]!.id,
+                senderName: 'Alex',
+                text: 'Zeile 1 von Nachricht #138',
+            },
+        };
+        // Message #180 quotes yesterday's MP3 #95
+        msgs[179] = {
+            ...msgs[179]!,
+            text: 'Erstes Drittel mega!',
+            quotedMessageId: msgs[94]!.id,
+            quote: {
+                id: msgs[94]!.id,
+                senderName: 'Alex',
+                fileType: 'file',
+                fileName: 'Rackplatznot-Episode-4.mp3',
+            },
+        };
+
+        const meta = new CoreMetaStore(':memory:');
+        const token = 'quote-jump-e2e-token-12345678';
+        const auth = new AuthEngine({
+            profile: 'alex',
+            profileKind: 'personal',
+            tokens: [{ id: 'webgui', scope: 'webgui', tokenSha256Hex: sha256Hex(token) }],
+        });
+        const server = new ThreemaCoreServer({
+            host: '127.0.0.1',
+            port: 0,
+            auth,
+            meta,
+            runtime,
+            webDir: path.join(repoRoot, 'web'),
+            logger: { info: () => undefined, warn: () => undefined, error: () => undefined },
+        });
+        const addr = await server.start();
+        const browser = await chromium.launch({
+            headless: true,
+            args: ['--no-sandbox', '--disable-setuid-sandbox', '--no-proxy-server'],
+        });
+
+        try {
+            const context = await browser.newContext({ viewport: { width: 1440, height: 960 } });
+            const page = await context.newPage();
+            await page.goto(`http://127.0.0.1:${addr.port}`, { waitUntil: 'domcontentloaded' });
+            await page.waitForSelector('#token-input', { state: 'visible', timeout: 10000 });
+            await page.fill('#token-input', token);
+            await page.click('#login-submit');
+            await page.waitForSelector(`.chat-row[data-chat-id="${chatId}"]`);
+            await page.click(`.chat-row[data-chat-id="${chatId}"]`);
+            await page.waitForSelector(`.msg-row[data-message-id="${msgs[179]!.id}"] button.bubble-quote`);
+            await page.waitForTimeout(250);
+
+            // 1. Click quote to off-screen cv-auto message #138
+            await page.click(`.msg-row[data-message-id="${msgs[178]!.id}"] button.bubble-quote`);
+            await page.waitForSelector(`.msg-row[data-message-id="${msgs[137]!.id}"].is-highlighted`, { timeout: 5000 });
+
+            const align138 = await page.evaluate((targetId: string) => {
+                const scroller = document.getElementById('messages-scroll')!;
+                const target = scroller.querySelector(`.msg-row[data-message-id="${targetId}"]`)!;
+                const sRect = scroller.getBoundingClientRect();
+                const tRect = target.getBoundingClientRect();
+                const viewCenter = sRect.top + sRect.height / 2;
+                const targetCenter = tRect.top + tRect.height / 2;
+                return {
+                    deltaFromCenterPx: Math.abs(targetCenter - viewCenter),
+                    fullyVisible: tRect.top >= sRect.top && tRect.bottom <= sRect.bottom,
+                };
+            }, msgs[137]!.id);
+            assert.equal(align138.fullyVisible, true, 'quoted message #138 must be visible inside viewport');
+            assert.ok(
+                align138.deltaFromCenterPx <= 60,
+                `quoted message #138 should land centered (<=60px), got ${align138.deltaFromCenterPx.toFixed(1)}px`,
+            );
+
+            // 2. Return to bottom, then click quote to yesterday's MP3 (#95, outside initial 60 rendered rows!)
+            await page.click('#scroll-bottom-btn');
+            await page.waitForTimeout(100);
+            await page.click(`.msg-row[data-message-id="${msgs[179]!.id}"] button.bubble-quote`);
+            await page.waitForSelector(`.msg-row[data-message-id="${msgs[94]!.id}"].is-highlighted`, { timeout: 5000 });
+
+            const align95 = await page.evaluate((targetId: string) => {
+                const scroller = document.getElementById('messages-scroll')!;
+                const target = scroller.querySelector(`.msg-row[data-message-id="${targetId}"]`)!;
+                const hasInlineAudio = Boolean(target.querySelector('audio.bubble-audio-player'));
+                const sRect = scroller.getBoundingClientRect();
+                const tRect = target.getBoundingClientRect();
+                const viewCenter = sRect.top + sRect.height / 2;
+                const targetCenter = tRect.top + tRect.height / 2;
+                const ids = Array.from(scroller.querySelectorAll('.msg-row')).map((r) =>
+                    Number(r.getAttribute('data-message-id')),
+                );
+                let contiguous = true;
+                for (let i = 1; i < ids.length; i++) {
+                    if (ids[i]! !== ids[i - 1]! + 1) contiguous = false;
+                }
+                return {
+                    deltaFromCenterPx: Math.abs(targetCenter - viewCenter),
+                    fullyVisible: tRect.top >= sRect.top && tRect.bottom <= sRect.bottom,
+                    hasInlineAudio,
+                    contiguous,
+                    lastRenderedId: ids[ids.length - 1],
+                };
+            }, msgs[94]!.id);
+
+            assert.equal(align95.fullyVisible, true, 'quoted MP3 message #95 must land visible inside viewport');
+            assert.equal(align95.hasInlineAudio, true, 'quoted MP3 message #95 must render inline audio player');
+            assert.equal(align95.contiguous, true, 'rendered message sequence down to bottom must stay gap-free');
+            assert.equal(align95.lastRenderedId, Number(msgs[179]!.id));
+            assert.ok(
+                align95.deltaFromCenterPx <= 60,
+                `quoted MP3 message #95 must land centered without overshooting, got ${align95.deltaFromCenterPx.toFixed(1)}px`,
+            );
         } finally {
             await browser.close();
             await server.close();

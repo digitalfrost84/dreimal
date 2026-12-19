@@ -1,6 +1,6 @@
 [package]
 name = "dreimal-desktop"
-version = "0.4.0"
+version = "0.4.1"
 description = "Lightweight Dual-Mode Windows WebView2 + Rust Tray client for Dreimal"
 authors = ["digitalfrost84"]
 edition = "2021"

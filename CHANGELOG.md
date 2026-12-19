@@ -2,6 +2,15 @@
 
 All notable changes to **Dreimal** are documented in this file.
 
+## [0.4.1] — 2026-12-19
+
+### Added & Improved
+- **Inline Audio & Video Playback:** Plays attached audio and video files directly inside message bubbles with HTTP `Range` seeking, SQLite fallback resolution for older media, and a fix for lazy-loaded audio stalls in WebView2.
+- **Reliable Back Navigation & Quote Jumps:** Back navigation (`#back-btn` and browser Back) consistently returns to the chat list after deep-links, notification jumps, and group-member navigation, and quote jumps no longer overshoot their target message.
+- **Persistent Workspace State & Draft Safety:** Restores active chat, sidebar tab, per-chat scroll anchor, and unsent message drafts across reloads without clobbering state during cold boot or transient search/archive views, and preserves drafts across message-edit mode switches.
+- **Desktop Multi-Pane Standby & Monitor Clamping:** Keeps the desktop sidebar width stable with a dedicated standby view when no chat is selected, aligns desktop edge controls flush to viewport boundaries, and clamps restored Windows Desktop window geometry onto currently attached monitors.
+- **Accessibility, Keyboard Navigation & Contrast:** Adds roving-tabindex keyboard navigation for chat lists, tabs, and radio groups, ARIA combobox semantics for emoji and `@mention` popovers, explicit confirmation modals for destructive actions with safe default focus, static toggle labels with undo toasts, stronger light-theme accent contrast, `prefers-contrast: more` and `forced-colors: active` support, `≥ 12 px` readable text minimums, and `44 × 44 px` touch targets on mobile.
+
 ## [0.4.0] — 2026-12-16
 
 ### Added & Improved

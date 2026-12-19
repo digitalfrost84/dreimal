@@ -61,6 +61,14 @@ impl Default for WindowGeometry {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MonitorRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
 impl WindowGeometry {
     /// Clamps persisted geometry to sane desktop bounds so a disconnected monitor
     /// or corrupt config file can never leave the window invisible or tiny.
@@ -75,6 +83,70 @@ impl WindowGeometry {
             x,
             y,
             maximized: self.maximized,
+        }
+    }
+
+    /// Clamps persisted window geometry against the currently attached monitors
+    /// (logical DIP rectangles). If the saved top bar no longer intersects any
+    /// attached monitor (e.g. a secondary display was unplugged), clears `(x, y)`
+    /// so the window opens centered on the primary display instead of off-screen.
+    pub fn clamp_to_monitors(self, monitors: &[MonitorRect]) -> Self {
+        let base = self.sanitized();
+        if monitors.is_empty() {
+            return base;
+        }
+        let (Some(x), Some(y)) = (base.x, base.y) else {
+            let primary = monitors[0];
+            return Self {
+                width: base.width.min(primary.width.max(420)),
+                height: base.height.min(primary.height.max(420)),
+                x: None,
+                y: None,
+                maximized: base.maximized,
+            };
+        };
+
+        let w = i64::from(base.width);
+        let h = i64::from(base.height);
+        let wx1 = i64::from(x);
+        let wy1 = i64::from(y);
+        let wx2 = wx1 + w;
+        // Require at least 120x40 logical px of the top window band to be reachable
+        let titlebar_bottom = wy1 + 60_i64.min(h);
+
+        let visible_monitor = monitors.iter().find(|m| {
+            let mx1 = i64::from(m.x);
+            let my1 = i64::from(m.y);
+            let mx2 = mx1 + i64::from(m.width);
+            let my2 = my1 + i64::from(m.height);
+            let overlap_x = wx2.min(mx2) - wx1.max(mx1);
+            let overlap_y = titlebar_bottom.min(my2) - wy1.max(my1);
+            overlap_x >= 120 && overlap_y >= 32
+        });
+
+        if let Some(mon) = visible_monitor {
+            let max_w = mon.width.max(420);
+            let max_h = mon.height.max(420);
+            let clamped_w = base.width.min(max_w);
+            let clamped_h = base.height.min(max_h);
+            let min_y = mon.y;
+            let max_y = mon.y + i32::try_from(mon.height.saturating_sub(48)).unwrap_or(0);
+            Self {
+                width: clamped_w,
+                height: clamped_h,
+                x: Some(x),
+                y: Some(y.clamp(min_y, max_y.max(min_y))),
+                maximized: base.maximized,
+            }
+        } else {
+            let primary = monitors[0];
+            Self {
+                width: base.width.min(primary.width.max(420)),
+                height: base.height.min(primary.height.max(420)),
+                x: None,
+                y: None,
+                maximized: base.maximized,
+            }
         }
     }
 }
@@ -777,5 +849,59 @@ mod tests {
         ));
         // Missing --autostart flag MUST trigger reconciliation
         assert!(!autostart_target_matches(&format!("\"{installed}\""), installed));
+    }
+
+    #[test]
+    fn clamps_window_geometry_to_attached_monitors() {
+        let primary = MonitorRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let secondary = MonitorRect {
+            x: 1920,
+            y: 0,
+            width: 2560,
+            height: 1440,
+        };
+
+        // Saved on secondary monitor while still attached -> preserved
+        let on_second = WindowGeometry {
+            width: 1200,
+            height: 800,
+            x: Some(2200),
+            y: Some(100),
+            maximized: false,
+        }
+        .clamp_to_monitors(&[primary, secondary]);
+        assert_eq!(on_second.x, Some(2200));
+        assert_eq!(on_second.y, Some(100));
+
+        // Secondary monitor unplugged -> recentered on primary (x/y cleared)
+        let unplugged = WindowGeometry {
+            width: 2400,
+            height: 1200,
+            x: Some(2200),
+            y: Some(100),
+            maximized: false,
+        }
+        .clamp_to_monitors(&[primary]);
+        assert_eq!(unplugged.x, None);
+        assert_eq!(unplugged.y, None);
+        assert_eq!(unplugged.width, 1920);
+        assert_eq!(unplugged.height, 1080);
+
+        // Minimized sentinel (-32000, -32000) -> recentered safely
+        let minimized = WindowGeometry {
+            width: 1180,
+            height: 780,
+            x: Some(-32000),
+            y: Some(-32000),
+            maximized: false,
+        }
+        .clamp_to_monitors(&[primary]);
+        assert_eq!(minimized.x, None);
+        assert_eq!(minimized.y, None);
     }
 }

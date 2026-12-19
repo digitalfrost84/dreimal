@@ -186,11 +186,22 @@
       <p id="feedback" class="feedback" role="status" hidden></p>
 
       <footer class="actions">
-        <button type="button" id="test-btn" class="btn btn-secondary">Verbindung testen</button>
         <button type="submit" id="save-btn" class="btn btn-primary">Speichern &amp; Öffnen</button>
+        <button type="button" id="test-btn" class="btn btn-secondary">Verbindung testen</button>
       </footer>
     </form>
   </main>
+
+  <dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-title">
+    <form method="dialog" class="confirm-dialog-form">
+      <h2 id="confirm-title" class="confirm-dialog-title">Bestätigen</h2>
+      <p id="confirm-desc" class="confirm-dialog-desc"></p>
+      <div class="actions">
+        <button type="submit" id="confirm-ok" value="confirm" class="btn btn-danger">Ausführen</button>
+        <button type="submit" id="confirm-cancel" value="cancel" class="btn btn-secondary" autofocus>Abbrechen</button>
+      </div>
+    </form>
+  </dialog>
 
   <script src="app.js"></script>
 </body>

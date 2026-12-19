@@ -19,7 +19,14 @@ import type {
     RuntimeStatus,
     ThreemaRuntime,
 } from '../src/runtime-types.ts';
-import { ThreemaCoreServer, buildContentDisposition } from '../src/server.ts';
+import {
+    ThreemaCoreServer,
+    buildContentDisposition,
+    inferPlayableMediaContentType,
+    parseSingleByteRange,
+} from '../src/server.ts';
+// @ts-expect-error plain ESM browser module verified at runtime by Node 24
+import { classifyInlineMediaKind } from '../web/media-composer.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -123,6 +130,22 @@ class Slice2MockRuntime implements ThreemaRuntime {
             },
             status: { createdAt: '2026-12-13T16:05:00.000Z' },
         },
+        {
+            id: '5006',
+            chatId: 'group:uid:42',
+            ordinal: 6,
+            kind: 'regular',
+            direction: 'outbound',
+            sender: { type: 'self', identity: 'ALEX0001', name: 'Alex' },
+            file: {
+                type: 'file',
+                name: 'Podcast – Rackplatznot 4.mp3',
+                mediaType: 'application/octet-stream',
+                sizeInBytes: 8_391_680,
+                syncState: 'synced',
+            },
+            status: { createdAt: '2026-12-13T16:06:00.000Z', sentAt: '2026-12-13T16:06:00.000Z' },
+        },
     ];
 
     private _nextId = 6000;
@@ -225,6 +248,13 @@ class Slice2MockRuntime implements ThreemaRuntime {
                 fileName: 'Elektroplanung Neubau – KNX & Home Assistant.md',
             };
         }
+        if (messageId === '5006') {
+            return {
+                bytes: Buffer.from('ID3-MP3-TEST-PAYLOAD-0123456789', 'utf8'),
+                mediaType: 'application/octet-stream',
+                fileName: 'Podcast – Rackplatznot 4.mp3',
+            };
+        }
         return { bytes: new Uint8Array([0, 0, 0, 0]), mediaType: 'application/octet-stream' };
     }
     public onEvent(listener: (ev: RuntimeEvent) => void): () => void {
@@ -305,6 +335,40 @@ describe('Slice 2: Polls API + Inline Media, Stickers, Emoji Picker, and @Mentio
                 `attachment; filename="Elektroplanung Neubau - KNX & Home Assistant.md"; filename*=UTF-8''Elektroplanung%20Neubau%20%E2%80%93%20KNX%20%26%20Home%20Assistant.md`,
             );
             assert.equal(await dlRes.text(), '# Elektroplanung Neubau – KNX & Home Assistant\n');
+
+            // Playable media classification + server Content-Type inference + RFC 9110 Range seeking
+            assert.equal(classifyInlineMediaKind({ type: 'file', name: 'Track.mp3', mediaType: 'application/octet-stream' }), 'audio');
+            assert.equal(classifyInlineMediaKind({ type: 'file', name: 'Album.FLAC', mediaType: '' }), 'audio');
+            assert.equal(classifyInlineMediaKind({ type: 'file', name: 'Voice.m4a', mediaType: 'audio/x-m4a' }), 'audio');
+            assert.equal(classifyInlineMediaKind({ type: 'file', name: 'Clip.mp4', mediaType: 'application/octet-stream' }), 'video');
+            assert.equal(classifyInlineMediaKind({ type: 'file', name: 'Archive.zip', mediaType: 'application/zip' }), 'file');
+            assert.equal(classifyInlineMediaKind({ type: 'file', name: 'Legacy.wma', mediaType: 'audio/x-ms-wma' }), 'file');
+            assert.equal(inferPlayableMediaContentType('application/octet-stream', 'Song.mp3'), 'audio/mpeg');
+            assert.deepEqual(parseSingleByteRange('bytes=4-9', 31), { kind: 'ok', start: 4, end: 9 });
+            assert.deepEqual(parseSingleByteRange('bytes=-5', 31), { kind: 'ok', start: 26, end: 30 });
+            assert.deepEqual(parseSingleByteRange('bytes=40-50', 31), { kind: 'unsatisfiable' });
+
+            const mp3RangeRes = await fetch(`${base}/v1/conversations/group:uid:42/messages/5006/media`, {
+                headers: { ...webHdr, range: 'bytes=4-15' },
+            });
+            assert.equal(mp3RangeRes.status, 206);
+            assert.equal(mp3RangeRes.headers.get('content-type'), 'audio/mpeg');
+            assert.equal(mp3RangeRes.headers.get('accept-ranges'), 'bytes');
+            assert.equal(mp3RangeRes.headers.get('content-range'), 'bytes 4-15/31');
+            assert.equal(await mp3RangeRes.text(), 'MP3-TEST-PAY');
+
+            const mp3SuffixRes = await fetch(`${base}/v1/conversations/group:uid:42/messages/5006/media`, {
+                headers: { ...webHdr, range: 'bytes=21-' },
+            });
+            assert.equal(mp3SuffixRes.status, 206);
+            assert.equal(mp3SuffixRes.headers.get('content-range'), 'bytes 21-30/31');
+            assert.equal(await mp3SuffixRes.text(), '0123456789');
+
+            const mp3BadRange = await fetch(`${base}/v1/conversations/group:uid:42/messages/5006/media`, {
+                headers: { ...webHdr, range: 'bytes=999-1200' },
+            });
+            assert.equal(mp3BadRange.status, 416);
+            assert.equal(mp3BadRange.headers.get('content-range'), 'bytes */31');
         } finally {
             await h.server.close();
             h.meta.close();
@@ -400,11 +464,25 @@ describe('Slice 2: Polls API + Inline Media, Stickers, Emoji Picker, and @Mentio
             consoleErrors.length = 0;
 
             await page.click('.chat-row[data-chat-id="group:uid:42"]');
-            await page.waitForSelector('.msg-row[data-message-id="5005"]');
+            await page.waitForSelector('.msg-row[data-message-id="5006"]');
 
-            // Inline audio & video (lazy + controls + explicit video dimensions)
-            assert.equal(await page.locator('audio.bubble-audio-player[controls][loading="lazy"]').count(), 1);
-            assert.equal(await page.locator('video.bubble-video-player[controls][loading="lazy"][width="480"][height="270"]').count(), 1);
+            // Inline audio (voice note + MP3 file attachment, deferred preload without WebView2 loading="lazy" deadlock) & video
+            assert.equal(await page.locator('audio.bubble-audio-player[controls]').count(), 2);
+            assert.equal(await page.locator('audio.bubble-audio-player[loading="lazy"]').count(), 0);
+            assert.equal(await page.locator('video.bubble-video-player[controls][width="480"][height="270"]').count(), 1);
+            assert.equal(await page.locator('video.bubble-video-player[loading="lazy"]').count(), 0);
+            // MP3 file attachment renders dedicated track header, playback speed toggle, and direct save link
+            const mp3Row = page.locator('.msg-row[data-message-id="5006"]');
+            assert.equal(await mp3Row.locator('.bubble-audio-wrap.is-audio-file').count(), 1);
+            assert.ok((await mp3Row.locator('.bubble-audio-title').textContent())?.includes('Podcast – Rackplatznot 4.mp3'));
+            const rateBtn = mp3Row.locator('button.bubble-audio-rate');
+            assert.equal(await rateBtn.textContent(), '1×');
+            await rateBtn.click();
+            assert.equal(await rateBtn.textContent(), '1.25×');
+            const mp3PlaybackRate = await mp3Row.locator('audio.bubble-audio-player').evaluate((el: HTMLAudioElement) => el.playbackRate);
+            assert.equal(mp3PlaybackRate, 1.25);
+            const mp3DlHref = await mp3Row.locator('a.bubble-media-dl').getAttribute('href');
+            assert.ok(mp3DlHref?.endsWith('/media?download=1'));
             // Audio/video save links request explicit attachment download
             const audioDlHref = await page.locator('.msg-row[data-message-id="5002"] a.bubble-media-dl').getAttribute('href');
             assert.ok(audioDlHref?.endsWith('/media?download=1'));
@@ -456,6 +534,13 @@ describe('Slice 2: Polls API + Inline Media, Stickers, Emoji Picker, and @Mentio
             await page.waitForSelector('.poll-choice-btn[data-choice-id="0"].is-voted');
 
             await page.click('.poll-close-btn');
+            await page.waitForSelector('#chat-confirm-dialog[open]');
+            assert.equal(
+                await page.evaluate(() => document.activeElement?.id),
+                'chat-confirm-cancel',
+                'poll close confirmation must default focus to Cancel',
+            );
+            await page.click('#chat-confirm-ok');
             await page.waitForSelector('.poll-badge.is-closed');
 
             assert.deepEqual(pageErrors, [], `Page errors: ${pageErrors.join('; ')}`);

@@ -16,8 +16,8 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
   <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
-  <link rel="stylesheet" href="/tokens.css?v=16">
-  <link rel="stylesheet" href="/app.css?v=38">
+  <link rel="stylesheet" href="/tokens.css?v=18">
+  <link rel="stylesheet" href="/app.css?v=42">
 </head>
 <body>
   <section id="boot-view" class="login-shell" hidden>
@@ -83,7 +83,7 @@
               <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
             </svg>
           </button>
-          <button id="search-toggle" type="button" class="icon-btn icon-btn-dark" title="Suchen" aria-label="Suchen">
+          <button id="search-toggle" type="button" class="icon-btn icon-btn-dark" title="Suchen (Strg+K)" aria-label="Suchen">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="11" cy="11" r="7"/>
               <line x1="21" y1="21" x2="16.65" y2="16.65"/>
@@ -105,7 +105,7 @@
 
       <nav id="sidebar-tab-bar" class="tab-bar" aria-label="Ansichten">
         <div class="tab-group" role="tablist">
-          <button id="tab-chats" type="button" role="tab" aria-selected="true" class="tab-btn active" title="Chats">
+          <button id="tab-chats" type="button" role="tab" aria-selected="true" aria-controls="chat-list" class="tab-btn active">
             <span class="tab-pill">
               <svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor" aria-hidden="true">
                 <path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 9h12v2H6V9zm8 5H6v-2h8v2zm4-6H6V6h12v2z"/>
@@ -113,7 +113,7 @@
             </span>
             <span class="tab-label">Chats</span>
           </button>
-          <button id="tab-contacts" type="button" role="tab" aria-selected="false" class="tab-btn" title="Kontakte (A–Z)">
+          <button id="tab-contacts" type="button" role="tab" aria-selected="false" aria-controls="chat-list" tabindex="-1" class="tab-btn" title="Kontakte (A–Z)">
             <span class="tab-pill">
               <svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor" aria-hidden="true">
                 <path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/>
@@ -147,6 +147,23 @@
       </div>
       <div id="search-results" class="search-results" aria-label="Nachrichten-Treffer" hidden></div>
     </aside>
+
+    <section id="desktop-standby" class="desktop-standby" aria-label="Bereitschaftsansicht">
+      <div class="desktop-standby-card">
+        <div class="desktop-standby-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
+          </svg>
+        </div>
+        <h2 class="desktop-standby-title">Kein Chat ausgewählt</h2>
+        <p class="desktop-standby-desc">Wähle links eine Unterhaltung aus oder starte eine neue Nachricht.</p>
+        <div class="desktop-standby-shortcuts" aria-label="Tastaturkürzel">
+          <span class="desktop-shortcut-chip"><kbd>Strg+K</kbd> Suchen</span>
+          <span class="desktop-shortcut-chip"><kbd>↑ / ↓</kbd> Chatliste</span>
+          <span class="desktop-shortcut-chip"><kbd>Esc</kbd> Chat schließen</span>
+        </div>
+      </div>
+    </section>
 
     <main id="chat-pane" class="chat-pane" aria-label="Aktiver Chat">
       <header class="chat-header">
@@ -201,8 +218,8 @@
           <span id="voice-record-timer" class="voice-record-timer">0:00</span>
         </div>
         <div class="voice-record-actions">
+          <button id="voice-record-send" type="button" class="text-btn voice-record-send-btn">Senden</button>
           <button id="voice-record-cancel" type="button" class="text-btn dictation-cancel-btn" title="Aufnahme abbrechen (Esc)">Abbrechen</button>
-          <button id="voice-record-send" type="button" class="text-btn voice-record-send-btn" title="Sprachnachricht senden">Senden</button>
         </div>
       </div>
 
@@ -224,6 +241,11 @@
       <div id="dictation-error" class="dictation-error" role="alert" hidden>
         <span id="dictation-error-text" class="dictation-error-text"></span>
         <button id="dictation-error-close" type="button" class="icon-btn" aria-label="Fehlermeldung schließen" title="Schließen">✕</button>
+      </div>
+
+      <div id="chat-error-banner" class="dictation-error chat-error-banner" role="alert" hidden>
+        <span id="chat-error-text" class="dictation-error-text"></span>
+        <button id="chat-error-close" type="button" class="icon-btn" aria-label="Fehlermeldung schließen" title="Schließen">✕</button>
       </div>
 
       <div id="link-preview-bar" class="link-preview-bar" hidden>
@@ -257,9 +279,21 @@
       <div class="composer-wrap">
         <div id="emoji-popover" class="emoji-popover" role="listbox" aria-label="Emoji-Vorschläge" hidden></div>
         <div id="mention-popover" class="emoji-popover" role="listbox" aria-label="Erwähnungen" hidden></div>
+        <div id="composer-more-popover" class="composer-more-popover" popover="auto" aria-label="Weitere Einfüge-Aktionen">
+          <button type="button" class="msg-menu-item" data-composer-more="attach">Bild oder Datei anhängen…</button>
+          <button type="button" class="msg-menu-item" data-composer-more="poll">Umfrage erstellen…</button>
+          <button type="button" class="msg-menu-item" data-composer-more="emoji">Emoji auswählen…</button>
+          <button type="button" class="msg-menu-item" data-composer-more="voice" hidden>Sprachnachricht aufnehmen</button>
+        </div>
         <form id="composer-form" class="composer">
           <div class="composer-pill">
             <input id="file-input" type="file" multiple hidden>
+            <button id="composer-more-btn" type="button" class="icon-btn composer-more-btn" popovertarget="composer-more-popover" title="Anhänge, Umfrage, Emoji…" aria-label="Weitere Aktionen">
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="12" y1="5" x2="12" y2="19"/>
+                <line x1="5" y1="12" x2="19" y2="12"/>
+              </svg>
+            </button>
             <button id="attach-btn" type="button" class="icon-btn attach-btn" title="Bild oder Datei anhängen" aria-label="Bild oder Datei anhängen">
               <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
@@ -548,6 +582,7 @@
               </label>
               <div class="poll-field-label">Blockierte Threema-IDs</div>
               <div id="threema-blocked-list" class="attachment-list"></div>
+              <p id="threema-account-error" class="dialog-inline-error" role="alert" hidden></p>
               <div class="settings-account-save-row">
                 <span id="threema-account-dirty-hint" class="settings-hint" hidden>Ungespeicherte Änderungen</span>
                 <button id="threema-account-save-btn" type="button" class="action-btn action-btn-primary">Threema-Einstellungen speichern</button>
@@ -583,18 +618,19 @@
       <h2 id="chat-info-title" class="settings-title">Details</h2>
       <button id="chat-info-close" type="button" class="icon-btn" aria-label="Schließen" title="Schließen" autofocus>✕</button>
     </div>
+    <p id="chat-info-error" class="dialog-inline-error dialog-inline-error-padded" role="alert" hidden></p>
     <div id="chat-info-body" class="info-dialog-body"></div>
   </dialog>
 
   <dialog id="media-dialog" class="media-dialog" closedby="any" aria-labelledby="media-dialog-title">
     <div class="media-dialog-bar">
       <span id="media-dialog-title" class="media-dialog-title"></span>
-      <button id="media-dialog-close" type="button" class="icon-btn icon-btn-dark" aria-label="Schließen">✕</button>
+      <button id="media-dialog-close" type="button" class="icon-btn icon-btn-dark" aria-label="Schließen" title="Schließen (Esc)">✕</button>
     </div>
     <img id="media-dialog-img" class="media-dialog-img" alt="">
   </dialog>
 
-  <!-- Zero-size fixed anchor placeholder for point-anchored popovers (modern-web-guidance: menu) -->
+  <!-- Zero-size fixed anchor placeholder for point-anchored popovers -->
   <div id="msg-menu-anchor" class="popover-point-anchor" aria-hidden="true"></div>
 
   <!-- Message context & quick-reaction popover -->
@@ -621,10 +657,11 @@
     </div>
     <div class="action-dialog-body">
       <p id="msg-delete-desc" class="action-dialog-desc"></p>
+      <p id="msg-delete-error" class="dialog-inline-error" role="alert" hidden></p>
       <div class="action-dialog-stack">
         <button id="msg-delete-everyone-btn" type="button" class="action-btn action-btn-danger">Für alle löschen</button>
         <button id="msg-delete-local-btn" type="button" class="action-btn">Nur auf diesem Gerät entfernen</button>
-        <button id="msg-delete-cancel-btn" type="button" class="action-btn action-btn-subtle">Abbrechen</button>
+        <button id="msg-delete-cancel-btn" type="button" class="action-btn action-btn-subtle" autofocus>Abbrechen</button>
       </div>
     </div>
   </dialog>
@@ -639,9 +676,10 @@
       <label for="msg-forward-search" class="visually-hidden">Empfänger suchen</label>
       <input id="msg-forward-search" type="search" class="forward-search-input" placeholder="Chat oder Gruppe suchen…" autocomplete="off">
       <div id="msg-forward-list" class="forward-list"></div>
+      <p id="msg-forward-error" class="dialog-inline-error" role="alert" hidden></p>
       <div class="action-dialog-footer">
-        <button id="msg-forward-cancel" type="button" class="action-btn action-btn-subtle">Abbrechen</button>
         <button id="msg-forward-submit" type="button" class="action-btn action-btn-primary" disabled>Weiterleiten</button>
+        <button id="msg-forward-cancel" type="button" class="action-btn action-btn-subtle">Abbrechen</button>
       </div>
     </div>
   </dialog>
@@ -688,9 +726,10 @@
         <input id="poll-onclose-checkbox" type="checkbox">
         <span>Ergebnisse erst nach Abschluss anzeigen</span>
       </label>
+      <p id="poll-create-error" class="dialog-inline-error" role="alert" hidden></p>
       <div class="action-dialog-footer">
-        <button id="poll-create-cancel" type="button" class="action-btn action-btn-subtle">Abbrechen</button>
         <button id="poll-create-submit" type="submit" class="action-btn action-btn-primary">Umfrage senden</button>
+        <button id="poll-create-cancel" type="button" class="action-btn action-btn-subtle">Abbrechen</button>
       </div>
     </form>
   </dialog>
@@ -708,9 +747,10 @@
     </div>
     <div class="action-dialog-body">
       <p id="chat-confirm-desc" class="action-dialog-desc"></p>
+      <p id="chat-confirm-error" class="dialog-inline-error" role="alert" hidden></p>
       <div class="action-dialog-footer">
-        <button id="chat-confirm-cancel" type="button" class="action-btn action-btn-subtle">Abbrechen</button>
         <button id="chat-confirm-ok" type="button" class="action-btn action-btn-danger">Ausführen</button>
+        <button id="chat-confirm-cancel" type="button" class="action-btn action-btn-subtle" autofocus>Abbrechen</button>
       </div>
     </div>
   </dialog>
@@ -723,14 +763,14 @@
     </div>
     <div class="action-dialog-body">
       <div class="manage-tabs" role="tablist">
-        <button id="new-tab-contact" type="button" role="tab" aria-selected="true" class="manage-tab-btn is-active">Neuer Kontakt</button>
-        <button id="new-tab-group" type="button" role="tab" aria-selected="false" class="manage-tab-btn">Neue Gruppe</button>
+        <button id="new-tab-contact" type="button" role="tab" aria-selected="true" aria-controls="new-contact-pane" class="manage-tab-btn is-active">Neuer Kontakt</button>
+        <button id="new-tab-group" type="button" role="tab" aria-selected="false" aria-controls="new-group-pane" tabindex="-1" class="manage-tab-btn">Neue Gruppe</button>
       </div>
-      <div id="new-contact-pane">
+      <div id="new-contact-pane" role="tabpanel" aria-labelledby="new-tab-contact">
         <form id="new-contact-form" class="manage-form">
-          <label class="poll-field-label" for="new-contact-id">Threema-ID (8 Zeichen)</label>
+          <label class="poll-field-label" for="new-contact-id">Threema-ID (8 Zeichen oder Link)</label>
           <div class="poll-input-row">
-            <input id="new-contact-id" type="text" class="forward-search-input" maxlength="8" required placeholder="z. B. JSUF7EHX" autocomplete="off">
+            <input id="new-contact-id" type="text" class="forward-search-input" maxlength="64" required placeholder="z. B. JSUF7EHX" autocomplete="off">
             <button id="new-contact-lookup-btn" type="button" class="action-btn">Prüfen</button>
           </div>
           <div id="new-contact-status" class="settings-hint" role="status" aria-live="polite"></div>
@@ -741,13 +781,14 @@
           <button id="new-contact-submit" type="submit" class="action-btn action-btn-primary">Kontakt hinzufügen</button>
         </form>
       </div>
-      <div id="new-group-pane" hidden>
+      <div id="new-group-pane" role="tabpanel" aria-labelledby="new-tab-group" hidden>
         <form id="new-group-form" class="manage-form">
           <label class="poll-field-label" for="new-group-name">Gruppenname</label>
           <input id="new-group-name" type="text" class="forward-search-input" maxlength="100" required placeholder="Name der Gruppe">
           <label class="poll-field-label" for="new-group-member-search">Mitglieder auswählen</label>
           <input id="new-group-member-search" type="search" class="forward-search-input" placeholder="Kontakte filtern…" autocomplete="off">
           <div id="new-group-members-list" class="forward-list"></div>
+          <p id="new-group-error" class="dialog-inline-error" role="alert" hidden></p>
           <button id="new-group-submit" type="submit" class="action-btn action-btn-primary">Gruppe erstellen</button>
         </form>
       </div>
@@ -759,6 +800,6 @@
     <button id="app-toast-action" type="button" class="app-toast-action" hidden></button>
   </div>
 
-  <script type="module" src="/app.js?v=55"></script>
+  <script type="module" src="/app.js?v=60"></script>
 </body>
 </html>

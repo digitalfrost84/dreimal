@@ -64,7 +64,7 @@
   --accent-btn-bg: light-dark(#048232, #40e692);
   --accent-btn-hover: light-dark(#036b29, #5feaa3);
   --accent-btn-fg: light-dark(#ffffff, #151513);
-  --link-in: light-dark(#048232, #40e692);
+  --link-in: light-dark(#03732b, #40e692);
   --link-out: light-dark(#03732b, #7deeb5);
   --text-primary: light-dark(#1a1a1a, #f3f4f6);
   --text-secondary: light-dark(#555555, #b8b8b4);
@@ -86,6 +86,7 @@
   --drop-bg: light-dark(rgba(255, 255, 255, 0.9), rgba(21, 21, 19, 0.88));
   --scrollbar-thumb: light-dark(rgba(0, 0, 0, 0.24), #7a7a76);
   --scrollbar-thumb-hover: light-dark(rgba(0, 0, 0, 0.4), #9a9a95);
+  --scrollbar-track: transparent;
   --verify-empty: light-dark(#cfd8dc, #444442);
   --shadow-card: light-dark(0 6px 24px rgba(0, 0, 0, 0.16), 0 10px 32px rgba(0, 0, 0, 0.52));
   --shadow-popover: light-dark(0 6px 20px rgba(0, 0, 0, 0.16), 0 8px 26px rgba(0, 0, 0, 0.55));
@@ -110,7 +111,7 @@
   accent-color: var(--accent-green);
 }
 
-/* Reflect explicit <meta name="color-scheme"> override in CSS (modern-web-guidance: dark-mode-toggle) */
+/* Reflect explicit <meta name="color-scheme"> override in CSS */
 :root:has(> head > meta[name="color-scheme"][content="dark"]) {
   color-scheme: dark;
   --canvas-doodle: url("/doodle-dark.svg");
@@ -136,6 +137,37 @@
     --fw-bold: 565;
     --bold-tracking: 0.012em;
     --bold-fg: color-mix(in oklab, var(--text-primary) 92%, var(--canvas-bg));
+  }
+}
+
+/* High-Contrast & Forced-Colors priority: disable optical dark-mode weight thinning
+ * and reinforce subtle dividers, secondary text, and scrollbar tracks */
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root,
+  :root:has(> head > meta[name="color-scheme"][content="dark"]),
+  :root:not(:has(> head > meta[name="color-scheme"][content="light"])) {
+    --fw-regular: 400;
+    --fw-medium: 500;
+    --fw-semibold: 600;
+    --fw-bold: 700;
+    --bold-tracking: 0em;
+    --bold-fg: inherit;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root:root,
+  :root:root[data-theme] {
+    --divider: color-mix(in oklab, var(--text-primary) 42%, var(--surface-bg));
+    --input-border: color-mix(in oklab, var(--text-primary) 68%, var(--surface-bg));
+    --chip-border: color-mix(in oklab, var(--text-primary) 48%, var(--surface-bg));
+    --text-secondary: color-mix(in oklab, var(--text-primary) 92%, var(--list-bg));
+    --text-muted: color-mix(in oklab, var(--text-primary) 84%, var(--list-bg));
+    --footer-in: color-mix(in oklab, var(--text-primary) 88%, var(--bubble-in));
+    --footer-out: color-mix(in oklab, var(--text-primary) 88%, var(--bubble-out));
+    --scrollbar-thumb: var(--text-primary);
+    --scrollbar-thumb-hover: var(--accent-btn-bg);
+    --scrollbar-track: var(--surface-subtle);
   }
 }
 

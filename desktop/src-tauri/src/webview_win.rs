@@ -1,7 +1,7 @@
 use crate::config;
 use crate::state::{
     build_chat_url, is_allowed_webview_navigation, is_same_origin, validate_server_url, IdleMode,
-    ParsedSessionCookie, WindowGeometry,
+    MonitorRect, ParsedSessionCookie, WindowGeometry,
 };
 use crate::AppState;
 use tauri::webview::NewWindowResponse;
@@ -34,7 +34,23 @@ pub fn open_chat_window(app: &AppHandle, chat_id: Option<&str>) -> Result<(), St
         return Ok(());
     }
 
-    let geom = cfg.window_geometry.sanitized();
+    let monitors: Vec<MonitorRect> = app
+        .available_monitors()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| {
+            let scale = m.scale_factor().max(0.5);
+            let pos = m.position();
+            let size = m.size();
+            MonitorRect {
+                x: (f64::from(pos.x) / scale).round() as i32,
+                y: (f64::from(pos.y) / scale).round() as i32,
+                width: (f64::from(size.width) / scale).round().max(1.0) as u32,
+                height: (f64::from(size.height) / scale).round().max(1.0) as u32,
+            }
+        })
+        .collect();
+    let geom = cfg.window_geometry.clamp_to_monitors(&monitors);
     let title = match state.display_name_snapshot() {
         Some(name) if !name.trim().is_empty() => format!("Threema — {name}"),
         _ => "Threema".to_string(),
@@ -148,9 +164,17 @@ pub fn open_settings_window(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Flushes the main chat window's geometry before abrupt teardown (Quit / logout / URL switch).
+pub fn flush_main_window_geometry(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        persist_window_geometry(app, &win);
+    }
+}
+
 /// Destroys the main WebView2 window immediately (used when switching server URL or logging out).
 pub fn destroy_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        persist_window_geometry(app, &win);
         let _ = win.destroy();
     }
     app.state::<AppState>().set_main_window_focused(false);
@@ -191,6 +215,9 @@ fn attach_main_window_events(app: &AppHandle, window: &WebviewWindow) {
 }
 
 fn persist_window_geometry(app: &AppHandle, window: &WebviewWindow) {
+    if window.is_minimized().unwrap_or(false) {
+        return;
+    }
     let maximized = window.is_maximized().unwrap_or(false);
     let state = app.state::<AppState>();
     let mut cfg = state.config_snapshot();
@@ -201,6 +228,14 @@ fn persist_window_geometry(app: &AppHandle, window: &WebviewWindow) {
         let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
         let size: Option<PhysicalSize<u32>> = window.inner_size().ok();
         let pos: Option<PhysicalPosition<i32>> = window.outer_position().ok();
+        if let Some(s) = size {
+            let logical_w = ((s.width as f64) / scale).round() as u32;
+            let logical_h = ((s.height as f64) / scale).round() as u32;
+            if logical_w < 200 || logical_h < 200 {
+                // Never overwrite real geometry with a 0x0 / minimized cold-start size
+                return;
+            }
+        }
         let next = WindowGeometry {
             width: size
                 .map(|s| ((s.width as f64) / scale).round() as u32)

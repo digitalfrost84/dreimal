@@ -2293,32 +2293,47 @@ export async function createThreemaBackendAdapter(options: AdapterOptions) {
             if (!vm) return [];
             const msgSetStore = await vm.messageSetStore;
 
-            if (/^\d{1,24}$/.test(messageId)) {
-                const watcher = startWatchingSetAdded(msgSetStore);
+            const collectNormalized = async (): Promise<Record<string, unknown>[]> => {
+                const msgBundles = Array.from((await msgSetStore.get()) as Iterable<any>);
+                const resolved = await Promise.all(
+                    msgBundles.map(async (mb) => {
+                        try {
+                            const mvm = await mb.viewModelStore.get();
+                            return mvm ? await normalizeMessageVm(chatId, mvm) : null;
+                        } catch {
+                            return null;
+                        }
+                    }),
+                );
+                const records = resolved.filter((r): r is Record<string, unknown> => r !== null);
+                records.sort((a, b) => Number(a.ordinal) - Number(b.ordinal));
+                return records;
+            };
+
+            let records = await collectNormalized();
+            let idx = records.findIndex((r) => String(r.id) === messageId);
+
+            if (idx < 0 && /^\d{1,24}$/.test(messageId)) {
                 try {
                     const convCtrl = await open.bundle.viewModelController;
-                    await convCtrl.setCurrentViewportMessages(new Set([BigInt(messageId)]));
-                    await watcher.wait(160);
+                    for (let attempt = 0; attempt < 2 && idx < 0; attempt++) {
+                        const watcher = startWatchingSetAdded(msgSetStore);
+                        try {
+                            await convCtrl.setCurrentViewportMessages(new Set([BigInt(messageId)]));
+                            await watcher.wait(attempt === 0 ? 250 : 350);
+                        } catch {
+                            watcher.cancel();
+                            break;
+                        }
+                        records = await collectNormalized();
+                        idx = records.findIndex((r) => String(r.id) === messageId);
+                    }
                 } catch {
-                    watcher.cancel();
+                    // ignore viewport lookup failure
                 }
             }
 
-            const msgBundles = Array.from((await msgSetStore.get()) as Iterable<any>);
-            const resolved = await Promise.all(
-                msgBundles.map(async (mb) => {
-                    try {
-                        const mvm = await mb.viewModelStore.get();
-                        return mvm ? await normalizeMessageVm(chatId, mvm) : null;
-                    } catch {
-                        return null;
-                    }
-                }),
-            );
-            const records = resolved.filter((r): r is Record<string, unknown> => r !== null);
-            records.sort((a, b) => Number(a.ordinal) - Number(b.ordinal));
-            const idx = records.findIndex((r) => String(r.id) === messageId);
-            if (idx < 0) return records.slice(-limit);
+            if (idx < 0) return [];
             const half = Math.max(1, Math.floor(limit / 2));
             const start = Math.max(0, idx - half);
             return records.slice(start, start + limit);
@@ -2853,6 +2868,51 @@ export async function createThreemaBackendAdapter(options: AdapterOptions) {
         },
 
         async getMedia(chatId: string, messageId: string) {
+            if (!convIndex.has(chatId)) {
+                await getOrOpenConversation(chatId);
+            }
+            // 1. Direct O(1) SQLite/Model lookup by messageId — works for messages of any age
+            //    (including IndexedDB-hydrated history after daemon restarts) and avoids
+            //    clobbering _currentViewportMessagesStore when multiple media items load in parallel.
+            if (/^\d{1,24}$/.test(messageId)) {
+                const indexed = convIndex.get(chatId);
+                if (indexed) {
+                    try {
+                        const convStore = await handle.model.conversations.getForReceiver(indexed.lookup);
+                        const convVal = convStore ? await convStore.get() : undefined;
+                        const msgStore = convVal?.controller
+                            ? await convVal.controller.getMessage(BigInt(messageId))
+                            : undefined;
+                        if (
+                            msgStore &&
+                            msgStore.type !== 'deleted' &&
+                            msgStore.type !== 'text' &&
+                            msgStore.type !== 'poll'
+                        ) {
+                            const msgModel = await msgStore.get();
+                            if (typeof msgModel?.controller?.blob === 'function') {
+                                const blob = await msgModel.controller.blob();
+                                if (blob?.bytes) {
+                                    const view = msgModel.view || {};
+                                    const rawFileName =
+                                        typeof view.fileName === 'string' && view.fileName.length > 0
+                                            ? view.fileName
+                                            : undefined;
+                                    return {
+                                        bytes: blob.bytes,
+                                        mediaType: blob.mediaType || view.mediaType || 'application/octet-stream',
+                                        ...(rawFileName ? {fileName: rawFileName} : {}),
+                                    };
+                                }
+                            }
+                        }
+                    } catch {
+                        // Fall through to viewModel fallback
+                    }
+                }
+            }
+
+            // 2. Fallback: ViewModel lookup
             const open = await getOrOpenConversation(chatId);
             if (!open) return null;
             const findMedia = async () => {
@@ -2879,7 +2939,7 @@ export async function createThreemaBackendAdapter(options: AdapterOptions) {
                     const watcher = msgSetStore ? startWatchingSetAdded(msgSetStore) : null;
                     const convCtrl = await open.bundle.viewModelController;
                     await convCtrl.setCurrentViewportMessages(new Set([BigInt(messageId)]));
-                    await watcher?.wait(150);
+                    await watcher?.wait(300);
                     hit = await findMedia();
                 } catch {
                     // ignore

@@ -70,23 +70,8 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Typecheck
-        run: pnpm run typecheck
-
-      - name: Run core, security & plugin tests
-        run: |
-          node --test \
-            test/meta-auth.test.ts \
-            test/server.test.ts \
-            test/tls-pinning.test.ts \
-            test/dictation.test.ts \
-            test/link-preview.test.ts \
-            test/clean-links.test.ts \
-            test/themes.test.ts \
-            test/text-format.test.ts \
-            test/emoji.test.ts \
-            test/word-predict.test.ts \
-            packages/openclaw-dreimal/test/plugin.test.ts
+      - name: Run unified verification gate
+        run: bash scripts/check.sh
 
   release-windows-remote:
     needs: verify

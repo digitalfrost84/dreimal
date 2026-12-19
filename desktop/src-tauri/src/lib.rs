@@ -554,6 +554,7 @@ fn setup_tray(app: &AppHandle, initial_cfg: &AppConfig) -> Result<(), String> {
                 let _ = config::save_config(app, &cfg);
             }
             MENU_QUIT => {
+                webview_win::flush_main_window_geometry(app);
                 let state = app.state::<AppState>();
                 state.mark_quitting();
                 state.local_core.stop_all();

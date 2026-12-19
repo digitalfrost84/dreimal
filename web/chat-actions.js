@@ -55,6 +55,7 @@ export function createChatActionsController({
   const confirmDialog = document.getElementById('chat-confirm-dialog');
   const confirmTitle = document.getElementById('chat-confirm-title');
   const confirmDesc = document.getElementById('chat-confirm-desc');
+  const confirmErrorEl = document.getElementById('chat-confirm-error');
   const confirmOkBtn = document.getElementById('chat-confirm-ok');
   const confirmCancelBtn = document.getElementById('chat-confirm-cancel');
   const confirmCloseBtn = document.getElementById('chat-confirm-close');
@@ -63,6 +64,7 @@ export function createChatActionsController({
   const supportsAnchorPos = typeof CSS !== 'undefined' && CSS.supports?.('position-area: block-end');
 
   let pendingConfirmAction = null;
+  let confirmInvoker = null;
 
   if (itemsGroup && !('focusGroup' in HTMLElement.prototype)) {
     itemsGroup.setAttribute('role', 'menu');
@@ -99,9 +101,20 @@ export function createChatActionsController({
     }
   }
 
+  function setConfirmError(msg) {
+    if (!confirmErrorEl) {
+      if (msg) showToast?.(msg);
+      return;
+    }
+    confirmErrorEl.textContent = msg || '';
+    confirmErrorEl.hidden = !msg;
+  }
+
   function openConfirm({ title, desc, okLabel, onConfirm }) {
     if (!confirmDialog) return;
+    confirmInvoker = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closeMenu();
+    setConfirmError('');
     pendingConfirmAction = onConfirm;
     if (confirmTitle) confirmTitle.textContent = title;
     if (confirmDesc) confirmDesc.textContent = desc;
@@ -110,17 +123,26 @@ export function createChatActionsController({
       confirmOkBtn.disabled = false;
     }
     if (!confirmDialog.open) confirmDialog.showModal();
+    confirmCancelBtn?.focus();
   }
 
   confirmOkBtn?.addEventListener('click', async () => {
     const fn = pendingConfirmAction;
     if (!fn) return;
+    setConfirmError('');
     confirmOkBtn.disabled = true;
     try {
-      await fn();
-      confirmDialog?.close();
-    } finally {
+      const result = await fn();
+      if (result && typeof result === 'object' && result.error) {
+        setConfirmError(String(result.error));
+        return;
+      }
       pendingConfirmAction = null;
+      confirmDialog?.close();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || 'Aktion fehlgeschlagen');
+      setConfirmError(msg);
+    } finally {
       confirmOkBtn.disabled = false;
     }
   });
@@ -128,6 +150,10 @@ export function createChatActionsController({
   confirmCloseBtn?.addEventListener('click', () => confirmDialog?.close());
   confirmDialog?.addEventListener('close', () => {
     pendingConfirmAction = null;
+    setConfirmError('');
+    const inv = confirmInvoker;
+    confirmInvoker = null;
+    if (inv && inv.isConnected) inv.focus({ preventScroll: true });
   });
 
   async function togglePin(conv) {
@@ -234,15 +260,27 @@ export function createChatActionsController({
     closeMenu();
 
     const frag = document.createDocumentFragment();
-    const addBtn = (action, label, onClick, danger = false) => {
+    const addBtn = (action, label, onClick, { danger = false, checked = null } = {}) => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'msg-menu-item' + (danger ? ' is-danger' : '');
+      btn.className = 'msg-menu-item' + (danger ? ' is-danger' : '') + (checked ? ' is-checked' : '');
       btn.dataset.chatAction = action;
-      if (!('focusGroup' in HTMLElement.prototype)) btn.setAttribute('role', 'menuitem');
+      if (checked !== null) {
+        btn.setAttribute('role', 'menuitemcheckbox');
+        btn.setAttribute('aria-checked', String(Boolean(checked)));
+      } else if (!('focusGroup' in HTMLElement.prototype)) {
+        btn.setAttribute('role', 'menuitem');
+      }
       const span = document.createElement('span');
       setEmojifiedText(span, label);
       btn.appendChild(span);
+      if (checked !== null) {
+        const mark = document.createElement('span');
+        mark.className = 'msg-menu-check';
+        mark.setAttribute('aria-hidden', 'true');
+        mark.textContent = checked ? '✓' : '';
+        btn.appendChild(mark);
+      }
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
         onClick();
@@ -250,14 +288,14 @@ export function createChatActionsController({
       frag.appendChild(btn);
     };
 
-    addBtn('pin', conv.pinned ? '📌 Lösen' : '📌 Anheften', () => void togglePin(conv));
-    addBtn('archive', conv.archived ? '📤 Aus Archiv holen' : '📦 Archivieren', () => void toggleArchive(conv));
+    addBtn('pin', '📌 Anheften', () => void togglePin(conv), { checked: Boolean(conv.pinned) });
+    addBtn('archive', '📦 Archivieren', () => void toggleArchive(conv), { checked: Boolean(conv.archived) });
     if (conv.unreadCount > 0) {
       addBtn('read', '✓ Als gelesen markieren', () => void markRead(conv));
     }
     frag.appendChild(document.createElement('hr'));
-    addBtn('clear', 'Verlauf leeren…', () => promptClear(conv), true);
-    addBtn('delete', 'Chat löschen…', () => promptDelete(conv), true);
+    addBtn('clear', 'Verlauf leeren…', () => promptClear(conv), { danger: true });
+    addBtn('delete', 'Chat löschen…', () => promptDelete(conv), { danger: true });
 
     itemsGroup.replaceChildren(frag);
 
@@ -290,7 +328,8 @@ export function createChatActionsController({
   }
 
   function attachRowMenu(row, conv) {
-    // Subtle hover/focus ⋮ button on desktop
+    if (!popoverEl || !itemsGroup) return;
+    // Sibling ⋮ menu button (never nested inside another <button>)
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'chat-row-menu-btn';
@@ -309,8 +348,9 @@ export function createChatActionsController({
       openChatMenu(conv, { point: { x: ev.clientX, y: ev.clientY } });
     });
 
-    // Mobile long-press
+    // Mobile long-press with synthetic-click suppression on lift
     let lpTimer = null;
+    let suppressClickUntil = 0;
     let sx = 0;
     let sy = 0;
     const cancel = () => {
@@ -320,13 +360,25 @@ export function createChatActionsController({
       }
     };
     row.addEventListener(
+      'click',
+      (ev) => {
+        if (Date.now() < suppressClickUntil) {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+        }
+      },
+      true,
+    );
+    row.addEventListener(
       'pointerdown',
       (ev) => {
         if (ev.pointerType !== 'touch' && ev.pointerType !== 'pen') return;
+        if (ev.target?.closest?.('.chat-row-menu-btn')) return;
         sx = ev.clientX;
         sy = ev.clientY;
         lpTimer = setTimeout(() => {
           lpTimer = null;
+          suppressClickUntil = Date.now() + 500;
           navigator.vibrate?.(12);
           openChatMenu(conv, { point: { x: sx, y: sy } });
         }, 480);
@@ -346,6 +398,7 @@ export function createChatActionsController({
 
   return {
     openChatMenu,
+    openConfirm,
     attachRowMenu,
     closeMenu,
     togglePin,

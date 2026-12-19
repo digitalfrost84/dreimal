@@ -354,6 +354,83 @@ export class MessageHistoryStore {
   }
 
   /**
+   * If `messageId` is already buffered in `readyOlder` (or `rendered`), reveal it into
+   * `rendered` together with up to `contextBefore` older neighbors while keeping the
+   * entire rendered list 100% contiguous down to the latest message.
+   */
+  revealCachedMessage(chatId, messageId, { contextBefore = 12 } = {}) {
+    const entry = this.#chats.get(chatId);
+    if (!entry || messageId === undefined || messageId === null) {
+      return { found: false, prepended: [] };
+    }
+    const targetId = String(messageId);
+    if (entry.rendered.some((m) => String(m.id) === targetId)) {
+      entry.lastTouchedAt = Date.now();
+      return { found: 'rendered', prepended: [] };
+    }
+    const idx = entry.readyOlder.findIndex((m) => String(m.id) === targetId);
+    if (idx < 0) {
+      return { found: false, prepended: [] };
+    }
+    const splitAt = Math.max(0, idx - Math.max(0, contextBefore));
+    const batch = entry.readyOlder.slice(splitAt);
+    entry.readyOlder = entry.readyOlder.slice(0, splitAt);
+    entry.rendered = [...batch, ...entry.rendered];
+    entry.lastTouchedAt = Date.now();
+    return { found: 'readyOlder', prepended: batch };
+  }
+
+  /**
+   * Apply a targeted `?around=` context window around `targetMessageId` (quote jump / search hit).
+   * - If `incoming` overlaps with the cached window, merges contiguously and ensures `targetMessageId`
+   *   (plus `contextBefore` preceding messages) sits inside `rendered` rather than `readyOlder`.
+   * - If `incoming` is a deep historical jump disjoint from the cached tail, switches cleanly to
+   *   the context window without fabricating a silent gap between old and new messages.
+   */
+  applyContextWindow(chatId, incoming, targetMessageId, { contextBefore = 12, hasMoreOlder = true } = {}) {
+    const entry = this.#getOrCreate(chatId);
+    const cleanIncoming = normalizeAndSort(Array.isArray(incoming) ? incoming : []);
+    const targetId = String(targetMessageId ?? '');
+    if (!targetId || !cleanIncoming.some((m) => String(m.id) === targetId)) {
+      return { applied: false, disjoint: false, rendered: entry.rendered };
+    }
+
+    const existingAll = [...entry.readyOlder, ...entry.rendered];
+    const existingIds = new Set(existingAll.map((m) => String(m.id)));
+    const hasOverlap = existingAll.length > 0 && cleanIncoming.some((m) => existingIds.has(String(m.id)));
+
+    if (hasOverlap || existingAll.length === 0) {
+      let combined = normalizeAndSort([...existingAll, ...cleanIncoming]);
+      if (combined.length > MAX_RAM_MESSAGES_PER_CHAT) {
+        const tIdxFull = combined.findIndex((m) => String(m.id) === targetId);
+        const start = Math.max(0, Math.min(combined.length - MAX_RAM_MESSAGES_PER_CHAT, tIdxFull - Math.max(0, contextBefore)));
+        combined = combined.slice(start, start + MAX_RAM_MESSAGES_PER_CHAT);
+        if (start > 0) entry.hasMoreRemote = true;
+      }
+      const targetIdx = combined.findIndex((m) => String(m.id) === targetId);
+      const prevBoundary = entry.rendered[0];
+      const prevSplitIdx = prevBoundary
+        ? combined.findIndex((m) => compareMessages(m, prevBoundary) >= 0)
+        : Math.max(0, combined.length - INITIAL_RENDER_COUNT);
+      const desiredTargetSplit = Math.max(0, targetIdx - Math.max(0, contextBefore));
+      const splitIdx = prevSplitIdx >= 0 ? Math.min(prevSplitIdx, desiredTargetSplit) : desiredTargetSplit;
+      entry.readyOlder = combined.slice(0, splitIdx);
+      entry.rendered = combined.slice(splitIdx);
+      if (typeof hasMoreOlder === 'boolean' && hasMoreOlder) {
+        entry.hasMoreRemote = true;
+      }
+      this.#schedulePersist(chatId);
+      return { applied: true, disjoint: false, rendered: entry.rendered };
+    }
+
+    // Disjoint deep-history window: render the context window directly without a silent sequence gap.
+    entry.readyOlder = [];
+    entry.rendered = cleanIncoming;
+    entry.hasMoreRemote = hasMoreOlder !== false;
+    return { applied: true, disjoint: true, rendered: entry.rendered };
+  }
+
+  /**
    * When jumping back to the bottom of a deep chat, move older rendered messages back
    * into `readyOlder` so the live DOM stays lean while scroll-up stays 0ms warm.
    */

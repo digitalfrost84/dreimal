@@ -2,7 +2,7 @@
 // Strictly caches ONLY public static app-shell assets — NEVER /v1/*, /auth/*, or private media.
 
 const CACHE_PREFIX = 'dreimal-shell-';
-const CACHE_NAME = `${CACHE_PREFIX}v6`;
+const CACHE_NAME = `${CACHE_PREFIX}v12`;
 
 const SHELL_PATHS = new Set([
   '/',
@@ -62,15 +62,15 @@ function isCacheableShellPath(pathname) {
 
 const PRECACHE_URLS = [
   '/',
-  '/tokens.css?v=16',
-  '/app.css?v=38',
-  '/app.js?v=55',
+  '/tokens.css?v=18',
+  '/app.css?v=42',
+  '/app.js?v=60',
   '/session-boot.js?v=1',
-  '/message-history.js?v=1',
-  '/message-actions.js?v=6',
-  '/media-composer.js?v=3',
-  '/chat-actions.js?v=4',
-  '/manage-dialogs.js?v=3',
+  '/message-history.js?v=2',
+  '/message-actions.js?v=8',
+  '/media-composer.js?v=7',
+  '/chat-actions.js?v=6',
+  '/manage-dialogs.js?v=5',
   '/dictation.js?v=11',
   '/dictation-worklet.js?v=11',
   '/word-predict.js?v=15',

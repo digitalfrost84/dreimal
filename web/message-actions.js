@@ -4,7 +4,7 @@
 // copy-to-clipboard toast, and message-info dialog (timestamps, reaction senders, edit history).
 //
 // Zero innerHTML — strict CSP + Trusted Types compliant.
-// Follows modern-web-guidance: popover="auto", focusgroup="menu nomemory" (+ JS fallback),
+// Uses native web APIs: popover="auto", focusgroup="menu nomemory" (+ JS fallback),
 // CSS Anchor Positioning gated behind @supports (+ viewport-clamped fallback),
 // <dialog closedby="any"> (+ backdrop click fallback).
 
@@ -226,8 +226,11 @@ export function createMessageActionsController({
   };
 
   let menuTarget = null; // { chatId, msg, triggerEl, rowEl }
-  let pickerTarget = null; // { chatId, msg, onSelectEmoji }
+  let pickerTarget = null; // { chatId, msg, onSelectEmoji, triggerEl }
   let pendingDelete = null; // { chatId, msg }
+  let deleteInvoker = null;
+  let forwardInvoker = null;
+  let infoInvoker = null;
   let pendingForward = null; // { chatId, msg, selectedChatIds: Set<string> }
   let toastTimer = null;
   let activeMenuRow = null;
@@ -252,6 +255,7 @@ export function createMessageActionsController({
 
   const deleteDialog = document.getElementById('msg-delete-dialog');
   const deleteDialogDesc = document.getElementById('msg-delete-desc');
+  const deleteErrorEl = document.getElementById('msg-delete-error');
   const deleteEveryoneBtn = document.getElementById('msg-delete-everyone-btn');
   const deleteLocalBtn = document.getElementById('msg-delete-local-btn');
   const deleteCancelBtn = document.getElementById('msg-delete-cancel-btn');
@@ -260,6 +264,7 @@ export function createMessageActionsController({
   const forwardDialog = document.getElementById('msg-forward-dialog');
   const forwardSearch = document.getElementById('msg-forward-search');
   const forwardList = document.getElementById('msg-forward-list');
+  const forwardErrorEl = document.getElementById('msg-forward-error');
   const forwardSubmitBtn = document.getElementById('msg-forward-submit');
   const forwardCloseBtn = document.getElementById('msg-forward-close');
   const forwardCancelBtn = document.getElementById('msg-forward-cancel');
@@ -683,7 +688,15 @@ export function createMessageActionsController({
       }
       const data = await res.json();
       onStarChanged?.(chatId, String(msg.id), Boolean(data.starred), data.record || null);
-      showToast(data.starred ? 'Nachricht markiert' : 'Markierung entfernt');
+      if (data.starred) {
+        showToast('Nachricht markiert');
+      } else {
+        showToast('Markierung entfernt', {
+          actionLabel: 'Rückgängig',
+          durationMs: 5000,
+          onAction: () => void toggleStar(chatId, msg),
+        });
+      }
     } catch (err) {
       if (err instanceof Error && err.message === 'Unauthorized') return;
       showToast('Markieren fehlgeschlagen');
@@ -691,9 +704,29 @@ export function createMessageActionsController({
   }
 
   // ---------- Delete dialog ----------
+  function setDeleteError(msg) {
+    if (!deleteErrorEl) {
+      if (msg) showToast(msg);
+      return;
+    }
+    deleteErrorEl.textContent = msg || '';
+    deleteErrorEl.hidden = !msg;
+  }
+
+  function setForwardError(msg) {
+    if (!forwardErrorEl) {
+      if (msg) showToast(msg);
+      return;
+    }
+    forwardErrorEl.textContent = msg || '';
+    forwardErrorEl.hidden = !msg;
+  }
+
   function openDeleteDialog(chatId, msg) {
     if (!deleteDialog) return;
+    deleteInvoker = menuTarget?.triggerEl || (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     closePopovers();
+    setDeleteError('');
     const caps = computeMessageCapabilities(msg, { readOnly: Boolean(isActiveChatReadOnly?.()) });
     pendingDelete = { chatId, msg };
     if (deleteEveryoneBtn) {
@@ -711,11 +744,13 @@ export function createMessageActionsController({
     if (!deleteDialog.open) {
       deleteDialog.showModal();
     }
+    deleteCancelBtn?.focus();
   }
 
   async function executeDelete(scope) {
     if (!pendingDelete) return;
     const { chatId, msg } = pendingDelete;
+    setDeleteError('');
     if (deleteEveryoneBtn) deleteEveryoneBtn.disabled = true;
     if (deleteLocalBtn) deleteLocalBtn.disabled = true;
     try {
@@ -725,7 +760,7 @@ export function createMessageActionsController({
       );
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        showToast(err?.error?.message || `Löschen fehlgeschlagen (${res.status})`);
+        setDeleteError(err?.error?.message || `Löschen fehlgeschlagen (${res.status}) — bitte erneut versuchen.`);
         return;
       }
       if (composerAction.message && String(composerAction.message.id) === String(msg.id)) {
@@ -742,7 +777,7 @@ export function createMessageActionsController({
       await onMessagesMutated?.(chatId, { stickBottom: false });
     } catch (err) {
       if (err instanceof Error && err.message === 'Unauthorized') return;
-      showToast('Löschen fehlgeschlagen');
+      setDeleteError('Löschen fehlgeschlagen — Verbindung zum Server prüfen und erneut versuchen.');
     } finally {
       if (deleteEveryoneBtn) deleteEveryoneBtn.disabled = false;
       if (deleteLocalBtn) deleteLocalBtn.disabled = false;
@@ -752,6 +787,10 @@ export function createMessageActionsController({
   // ---------- Forward dialog ----------
   function renderForwardList() {
     if (!forwardList || !pendingForward) return;
+    const focusedChatId =
+      document.activeElement instanceof HTMLElement && forwardList.contains(document.activeElement)
+        ? document.activeElement.dataset.chatId || null
+        : null;
     const q = (forwardSearch?.value || '').trim().toLowerCase();
     const convs = (getConversations?.() || []).filter((c) => !c.isLeft && !c.isDisabled);
     const filtered = q
@@ -804,8 +843,12 @@ export function createMessageActionsController({
         btn.addEventListener('click', () => {
           if (pendingForward.selectedChatIds.has(conv.chatId)) {
             pendingForward.selectedChatIds.delete(conv.chatId);
+            setForwardError('');
           } else if (pendingForward.selectedChatIds.size < 25) {
             pendingForward.selectedChatIds.add(conv.chatId);
+            setForwardError('');
+          } else {
+            setForwardError('Maximal 25 Empfänger gleichzeitig auswählbar — erst einen abwählen.');
           }
           renderForwardList();
         });
@@ -813,6 +856,10 @@ export function createMessageActionsController({
       }
     }
     forwardList.replaceChildren(frag);
+    if (focusedChatId) {
+      const nextFocus = forwardList.querySelector(`[data-chat-id="${CSS.escape(focusedChatId)}"]`);
+      if (nextFocus instanceof HTMLElement) nextFocus.focus({ preventScroll: true });
+    }
     if (forwardSubmitBtn) {
       const count = pendingForward.selectedChatIds.size;
       forwardSubmitBtn.disabled = count === 0;
@@ -822,7 +869,9 @@ export function createMessageActionsController({
 
   function openForwardDialog(chatId, msg) {
     if (!forwardDialog) return;
+    forwardInvoker = menuTarget?.triggerEl || (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     closePopovers();
+    setForwardError('');
     pendingForward = { chatId, msg, selectedChatIds: new Set() };
     if (forwardSearch) forwardSearch.value = '';
     renderForwardList();
@@ -836,6 +885,7 @@ export function createMessageActionsController({
     if (!pendingForward || pendingForward.selectedChatIds.size === 0) return;
     const { chatId, msg, selectedChatIds } = pendingForward;
     const targets = Array.from(selectedChatIds);
+    setForwardError('');
     if (forwardSubmitBtn) forwardSubmitBtn.disabled = true;
     try {
       const res = await apiFetch(
@@ -848,7 +898,7 @@ export function createMessageActionsController({
       );
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        showToast(err?.error?.message || `Weiterleiten fehlgeschlagen (${res.status})`);
+        setForwardError(err?.error?.message || `Weiterleiten fehlgeschlagen (${res.status}) — bitte erneut versuchen.`);
         return;
       }
       if (forwardDialog?.open) forwardDialog.close();
@@ -857,7 +907,7 @@ export function createMessageActionsController({
       await onMessagesMutated?.(chatId, { stickBottom: false });
     } catch (err) {
       if (err instanceof Error && err.message === 'Unauthorized') return;
-      showToast('Weiterleiten fehlgeschlagen');
+      setForwardError('Weiterleiten fehlgeschlagen — Verbindung zum Server prüfen und erneut versuchen.');
     } finally {
       if (forwardSubmitBtn) forwardSubmitBtn.disabled = false;
     }
@@ -866,6 +916,7 @@ export function createMessageActionsController({
   // ---------- Message Info dialog ----------
   function openInfoDialog(msg) {
     if (!infoDialog || !infoBody || !msg) return;
+    infoInvoker = menuTarget?.triggerEl || (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     closePopovers();
     const frag = document.createDocumentFragment();
 
@@ -1029,6 +1080,7 @@ export function createMessageActionsController({
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'emoji-picker-cell';
+        btn.title = em;
         btn.setAttribute('aria-label', em);
         setEmojifiedText(btn, em);
         btn.addEventListener('click', () => {
@@ -1049,11 +1101,16 @@ export function createMessageActionsController({
 
   function renderEmojiPickerTabs() {
     if (!reactionPickerTabs) return;
+    const focusedCat =
+      document.activeElement instanceof HTMLElement && reactionPickerTabs.contains(document.activeElement)
+        ? document.activeElement.dataset.category || null
+        : null;
     const frag = document.createDocumentFragment();
     for (const grp of CURATED_PICKER_GROUPS) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'emoji-picker-tab' + (grp.id === activeEmojiCategory ? ' is-active' : '');
+      btn.dataset.category = grp.id;
       btn.textContent = grp.label;
       btn.setAttribute('aria-pressed', String(grp.id === activeEmojiCategory));
       btn.addEventListener('click', () => {
@@ -1065,6 +1122,10 @@ export function createMessageActionsController({
       frag.appendChild(btn);
     }
     reactionPickerTabs.replaceChildren(frag);
+    if (focusedCat) {
+      const nextFocus = reactionPickerTabs.querySelector(`[data-category="${CSS.escape(focusedCat)}"]`);
+      if (nextFocus instanceof HTMLElement) nextFocus.focus({ preventScroll: true });
+    }
   }
 
   function openEmojiPicker({ chatId = null, msg = null, anchorRect, sourceEl = null, onSelectEmoji = null }) {
@@ -1076,7 +1137,8 @@ export function createMessageActionsController({
         // ignore
       }
     }
-    pickerTarget = { chatId, msg, onSelectEmoji };
+    const triggerEl = sourceEl || (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    pickerTarget = { chatId, msg, onSelectEmoji, triggerEl };
     if (reactionPickerSearch) reactionPickerSearch.value = '';
     renderEmojiPickerTabs();
     renderEmojiPickerGrid();
@@ -1132,15 +1194,16 @@ export function createMessageActionsController({
     menuTarget = { chatId, msg, triggerEl: sourceEl, rowEl: resolvedRow };
     setMenuRowHighlight(resolvedRow);
 
-    // 1. Quick-reaction bar
+    // 1. Quick-reaction bar (static slot order preserves spatial muscle memory; recents stay in picker)
     menuQuickRow.hidden = !caps.canReact;
     if (caps.canReact) {
       const myReactions = new Set((msg.reactions || []).filter((r) => r.byMe).map((r) => r.emoji));
       const rxFrag = document.createDocumentFragment();
-      for (const em of loadRecentReactions()) {
+      for (const em of QUICK_REACTIONS) {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'msg-quick-rx-btn' + (myReactions.has(em) ? ' is-active' : '');
+        btn.title = `Mit ${em} reagieren`;
         btn.setAttribute('aria-label', `Mit ${em} reagieren`);
         btn.setAttribute('aria-pressed', String(myReactions.has(em)));
         setEmojifiedText(btn, em);
@@ -1163,17 +1226,28 @@ export function createMessageActionsController({
 
     // 2. Menu items inside focusgroup="menu nomemory"
     const frag = document.createDocumentFragment();
-    const addItem = ({ id, label, iconPaths, iconFill = 'none', danger = false, onClick }) => {
+    const addItem = ({ id, label, iconPaths, iconFill = 'none', danger = false, checked = null, onClick }) => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'msg-menu-item' + (danger ? ' is-danger' : '');
+      btn.className = 'msg-menu-item' + (danger ? ' is-danger' : '') + (checked ? ' is-checked' : '');
       btn.dataset.action = id;
+      if (checked !== null) {
+        btn.setAttribute('role', 'menuitemcheckbox');
+        btn.setAttribute('aria-checked', String(Boolean(checked)));
+      }
       const ico = document.createElement('span');
       ico.className = 'msg-menu-icon';
       ico.appendChild(makeIcon(iconPaths, 16, { fill: iconFill }));
       const lbl = document.createElement('span');
       lbl.textContent = label;
       btn.append(ico, lbl);
+      if (checked !== null) {
+        const mark = document.createElement('span');
+        mark.className = 'msg-menu-check';
+        mark.setAttribute('aria-hidden', 'true');
+        mark.textContent = checked ? '✓' : '';
+        btn.appendChild(mark);
+      }
       btn.addEventListener('click', onClick);
       frag.appendChild(btn);
     };
@@ -1225,9 +1299,10 @@ export function createMessageActionsController({
       const starred = Boolean(isMessageStarred?.(chatId, String(msg.id)));
       addItem({
         id: 'star',
-        label: starred ? 'Stern entfernen' : 'Mit Stern markieren',
+        label: 'Mit Stern markieren',
         iconPaths: ['M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z'],
         iconFill: starred ? 'currentColor' : 'none',
+        checked: starred,
         onClick: () => void toggleStar(chatId, msg),
       });
     }
@@ -1391,6 +1466,9 @@ export function createMessageActionsController({
   }
 
   function attachRowInteractions(row, bubble, chatId, msg) {
+    if (!menuPopover && !reactionPickerPopover && !actionBar) {
+      return;
+    }
     const caps = computeMessageCapabilities(msg, { readOnly: Boolean(isActiveChatReadOnly?.()) });
     if (!caps.canReact && !caps.canDeleteLocal && !caps.canCopy && !caps.canShowInfo) {
       return;
@@ -1575,6 +1653,9 @@ export function createMessageActionsController({
   deleteCloseBtn?.addEventListener('click', () => deleteDialog?.close());
   deleteDialog?.addEventListener('close', () => {
     pendingDelete = null;
+    const inv = deleteInvoker;
+    deleteInvoker = null;
+    if (inv && inv.isConnected) inv.focus({ preventScroll: true });
   });
 
   forwardSearch?.addEventListener('input', () => renderForwardList());
@@ -1583,15 +1664,25 @@ export function createMessageActionsController({
   forwardCloseBtn?.addEventListener('click', () => forwardDialog?.close());
   forwardDialog?.addEventListener('close', () => {
     pendingForward = null;
+    const inv = forwardInvoker;
+    forwardInvoker = null;
+    if (inv && inv.isConnected) inv.focus({ preventScroll: true });
   });
 
   infoCloseBtn?.addEventListener('click', () => infoDialog?.close());
+  infoDialog?.addEventListener('close', () => {
+    const inv = infoInvoker;
+    infoInvoker = null;
+    if (inv && inv.isConnected) inv.focus({ preventScroll: true });
+  });
 
   reactionPickerSearch?.addEventListener('input', () => renderEmojiPickerGrid());
   reactionPickerSearch?.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape') {
       ev.stopPropagation();
+      const trigger = pickerTarget?.triggerEl;
       closePopovers();
+      if (trigger && trigger.isConnected) trigger.focus({ preventScroll: true });
     }
   });
 
@@ -1608,6 +1699,7 @@ export function createMessageActionsController({
     getComposerMode: () => composerAction.mode,
     isEditing: () => composerAction.mode === 'editing',
     isReplying: () => composerAction.mode === 'replying',
+    getSavedDraft: () => (composerAction.mode === 'editing' ? composerAction.savedDraft ?? '' : null),
     getActionTargetMessageId: () => (composerAction.message ? String(composerAction.message.id) : null),
     cancelComposerAction,
     resetForChatChange,

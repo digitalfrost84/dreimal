@@ -2,18 +2,21 @@
   --bg: #f4f5f4;
   --surface: #ffffff;
   --border: #d9ddd9;
+  --input-border: #767d78;
   --text: #181a18;
   --muted: #5a625c;
-  --accent: #22a048;
-  --accent-hover: #1b863b;
+  --accent: #177b34;
+  --accent-hover: #13642a;
   --accent-fg: #ffffff;
   --badge-bg: #e7f6ec;
   --badge-fg: #156e30;
   --badge-neutral-bg: #eceeed;
   --badge-neutral-fg: #4b524d;
   --danger: #c62828;
-  --ok: #1b863b;
-  --warn: #d97706;
+  --danger-hover: #a61e1e;
+  --danger-fg: #ffffff;
+  --ok: #156e30;
+  --warn: #9a4d00;
   --radius: 10px;
 }
 
@@ -22,6 +25,7 @@
     --bg: #151716;
     --surface: #1e2120;
     --border: #313634;
+    --input-border: #6a736e;
     --text: #f0f2f1;
     --muted: #9da6a1;
     --accent: #3fe669;
@@ -32,6 +36,8 @@
     --badge-neutral-bg: #292d2b;
     --badge-neutral-fg: #b4bcb7;
     --danger: #f87171;
+    --danger-hover: #ef4444;
+    --danger-fg: #151716;
     --ok: #4ade80;
     --warn: #fbbf24;
   }
@@ -47,9 +53,12 @@ html, body {
   background: var(--bg);
   color: var(--text);
   font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
-  font-size: 14px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
+}
+
+body {
+  font-size: 0.875rem;
 }
 
 .shell {
@@ -154,7 +163,7 @@ h1 {
 
 .mode-tab small {
   display: block;
-  font-size: 11.5px;
+  font-size: 0.75rem;
   color: var(--muted);
   margin-top: 2px;
 }
@@ -262,7 +271,7 @@ h1 {
   width: 100%;
   padding: 8px 10px;
   border-radius: 7px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--input-border);
   background: var(--bg);
   color: var(--text);
   font: inherit;
@@ -281,7 +290,7 @@ h1 {
 }
 
 .badge {
-  font-size: 11.5px;
+  font-size: 0.75rem;
   font-weight: 600;
   padding: 2px 8px;
   border-radius: 999px;
@@ -389,7 +398,13 @@ h1 {
 
 .btn:disabled {
   opacity: 0.6;
-  cursor: wait;
+  cursor: default;
+}
+
+.btn:focus-visible,
+.link-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .btn-primary {
@@ -401,10 +416,19 @@ h1 {
   background: var(--accent-hover);
 }
 
+.btn-danger {
+  background: var(--danger);
+  color: var(--danger-fg);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: var(--danger-hover);
+}
+
 .btn-secondary {
   background: transparent;
   color: var(--text);
-  border-color: var(--border);
+  border-color: var(--input-border);
 }
 
 .btn-secondary:hover:not(:disabled) {
@@ -414,9 +438,91 @@ h1 {
 .link-btn {
   background: none;
   border: none;
-  padding: 0;
+  padding: 4px 2px;
+  min-height: 24px;
   color: var(--danger);
   font-size: 12px;
   cursor: pointer;
   text-decoration: underline;
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background: rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.confirm-dialog {
+  width: min(420px, calc(100vw - 32px));
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.confirm-dialog-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px;
+}
+
+.confirm-dialog-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.confirm-dialog-desc {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --border: color-mix(in oklab, var(--text) 48%, var(--surface));
+    --input-border: var(--text);
+    --muted: color-mix(in oklab, var(--text) 88%, var(--surface));
+  }
+
+  .card,
+  .mode-tab,
+  .radio-card,
+  .input,
+  .btn,
+  .confirm-dialog {
+    border-width: 2px;
+  }
+}
+
+@media (forced-colors: active) {
+  .card,
+  .mode-tab,
+  .radio-card,
+  .local-box,
+  .input,
+  .btn,
+  .badge,
+  .feedback,
+  .notice,
+  .confirm-dialog {
+    border: 1px solid CanvasText;
+  }
+
+  .mode-tab:has(input:checked),
+  .radio-card:has(input:checked) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .brand-dot {
+    border: 2px solid CanvasText;
+  }
 }

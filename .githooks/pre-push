@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Fast local verification gate before pushing.
+# Enable once per clone: git config core.hooksPath .githooks
+# Bypass in an emergency: git push --no-verify
+set -euo pipefail
+
+ROOT_DIR="$(git rev-parse --show-toplevel)"
+"${ROOT_DIR}/scripts/check.sh" </dev/null
+
+if command -v pii-guard >/dev/null 2>&1; then
+  pii-guard hook "${1:-origin}" "${2:-}"
+fi

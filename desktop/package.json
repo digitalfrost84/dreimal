@@ -1,6 +1,6 @@
 {
   "name": "dreimal-desktop",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "description": "Lightweight Dual-Mode Windows WebView2 + Rust Tray desktop client for Dreimal (Local All-in-One + Remote)",
   "scripts": {

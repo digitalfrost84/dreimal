@@ -411,16 +411,19 @@ describe('Slice 4: Contacts, Groups, and Threema Account Settings', () => {
             );
             assert.equal(await page.locator('#chat-info-edit-form').count(), 0);
 
-            // Block button reflects true state and toggles cleanly
-            assert.equal((await page.locator('#chat-info-block-btn').textContent())?.trim(), 'Kontakt blockieren');
+            // Block switch keeps static label and reflects true aria-checked state cleanly
+            assert.equal(await page.locator('#chat-info-block-btn').getAttribute('role'), 'switch');
+            assert.equal(await page.locator('#chat-info-block-btn').getAttribute('aria-checked'), 'false');
+            assert.ok((await page.locator('#chat-info-block-btn').textContent())?.includes('Kontakt blockieren'));
             await page.click('#chat-info-block-btn');
             await page.waitForFunction(() =>
-                (document.getElementById('chat-info-block-btn')?.textContent || '').trim() === 'Blockierung aufheben',
+                document.getElementById('chat-info-block-btn')?.getAttribute('aria-checked') === 'true',
             );
+            assert.ok((await page.locator('#chat-info-block-btn').textContent())?.includes('Kontakt blockieren'));
             assert.equal(h.runtime.accountSettings.blockedIdentities.includes('DOM11111'), true);
             await page.click('#chat-info-block-btn');
             await page.waitForFunction(() =>
-                (document.getElementById('chat-info-block-btn')?.textContent || '').trim() === 'Kontakt blockieren',
+                document.getElementById('chat-info-block-btn')?.getAttribute('aria-checked') === 'false',
             );
             assert.equal(h.runtime.accountSettings.blockedIdentities.includes('DOM11111'), false);
             await page.click('#chat-info-close');
@@ -464,6 +467,13 @@ describe('Slice 4: Contacts, Groups, and Threema Account Settings', () => {
             );
 
             await page.click('#chat-info-group-leave-btn');
+            await page.waitForSelector('#chat-confirm-dialog[open]');
+            assert.equal(
+                await page.evaluate(() => document.activeElement?.id),
+                'chat-confirm-cancel',
+                'destructive confirmation must focus safe Cancel by default',
+            );
+            await page.click('#chat-confirm-ok');
             await page.waitForSelector('#chat-info-group-delete-btn');
             assert.equal(await page.locator('#chat-info-edit-btn').count(), 0, 'left group cannot be renamed');
             assert.equal(await page.locator('#chat-info-group-leave-btn').count(), 0);

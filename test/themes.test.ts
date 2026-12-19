@@ -74,7 +74,12 @@ const CONTRAST_PAIRS: ReadonlyArray<{ readonly label: string; readonly fg: strin
     { label: 'footer time on outbound bubble', fg: '--footer-out', bg: '--bubble-out' },
     { label: 'link on outbound bubble', fg: '--link-out', bg: '--bubble-out' },
     { label: 'button text on accent btn', fg: '--accent-btn-fg', bg: '--accent-btn-bg' },
+    { label: 'accent text on surface bg', fg: '--link-in', bg: '--surface-bg' },
+    { label: 'accent text on list bg', fg: '--link-in', bg: '--list-bg' },
+    { label: 'accent text on subtle surface', fg: '--link-in', bg: '--surface-subtle' },
+    { label: 'accent text on canvas bg', fg: '--link-in', bg: '--canvas-bg' },
     { label: 'error text on surface', fg: '--error-fg', bg: '--surface-bg' },
+    { label: 'error text on subtle surface', fg: '--error-fg', bg: '--surface-subtle' },
     { label: 'primary text on composer pill', fg: '--text-primary', bg: '--composer-pill-bg' },
     { label: 'tab label on tab bar', fg: '--tab-fg', bg: '--tab-bg' },
     { label: 'active tab on tab bar', fg: '--tab-active-fg', bg: '--tab-bg' },
@@ -197,6 +202,51 @@ describe('Declarative Theme & Font Registry + WCAG Contrast Gate', () => {
                 fwReg >= 315 && fwReg < fwMed && fwMed < fwSemi && fwSemi < fwBold && fwBold <= 585,
                 `${entry.css} dark weights must be strictly monotonic and <= 585 bold (got ${fwReg}/${fwMed}/${fwSemi}/${fwBold})`,
             );
+        }
+    });
+
+    it('passes WCAG AA contrast in Desktop settings UI (desktop/ui/style.css) and bans undefined/hardcoded error tokens in app.css', () => {
+        const appCss = fs.readFileSync(path.join(webDir, 'app.css'), 'utf8');
+        assert.equal(appCss.includes('var(--row-hover)'), false, 'app.css must not reference undefined --row-hover');
+        assert.equal(appCss.includes('#d93025'), false, 'app.css must use var(--error-fg) instead of hardcoded #d93025');
+        assert.equal(appCss.includes('#e5534b'), false, 'app.css must use var(--error-fg) instead of hardcoded #e5534b');
+
+        const desktopCss = fs.readFileSync(path.resolve(webDir, '../desktop/ui/style.css'), 'utf8');
+        const lightBlock = desktopCss.split('@media (prefers-color-scheme: dark)')[0] ?? desktopCss;
+        const darkBlock = desktopCss.split('@media (prefers-color-scheme: dark)')[1] ?? '';
+        const parseVars = (src: string) => {
+            const m = new Map<string, string>();
+            for (const hit of src.matchAll(/(--[a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6})\s*;/g)) {
+                m.set(hit[1]!, hit[2]!.toLowerCase());
+            }
+            return m;
+        };
+        const light = parseVars(lightBlock);
+        const dark = new Map([...light, ...parseVars(darkBlock)]);
+        const desktopPairs: ReadonlyArray<readonly [string, string, number]> = [
+            ['--text', '--bg', 4.5],
+            ['--text', '--surface', 4.5],
+            ['--muted', '--surface', 4.5],
+            ['--accent-fg', '--accent', 4.5],
+            ['--danger-fg', '--danger', 4.5],
+            ['--ok', '--bg', 4.5],
+            ['--warn', '--bg', 4.5],
+            ['--input-border', '--bg', 3.0],
+        ];
+        for (const [mode, vars] of [
+            ['light', light],
+            ['dark', dark],
+        ] as const) {
+            for (const [fgKey, bgKey, min] of desktopPairs) {
+                const fg = vars.get(fgKey);
+                const bg = vars.get(bgKey);
+                assert.ok(fg && bg, `desktop/ui ${mode} missing ${fgKey} or ${bgKey}`);
+                const ratio = contrastRatio(fg, bg);
+                assert.ok(
+                    ratio >= min,
+                    `desktop/ui ${mode} ${fgKey}(${fg}) on ${bgKey}(${bg}) = ${ratio.toFixed(2)}:1 < ${min}:1`,
+                );
+            }
         }
     });
 });

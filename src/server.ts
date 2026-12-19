@@ -338,6 +338,82 @@ function isCrossSiteBlocked(req: http.IncomingMessage, isStaticAssetGet: boolean
     return true;
 }
 
+const PLAYABLE_EXT_CONTENT_TYPES: Readonly<Record<string, string>> = {
+    mp3: 'audio/mpeg',
+    mpga: 'audio/mpeg',
+    mp2: 'audio/mpeg',
+    m4a: 'audio/mp4',
+    aac: 'audio/aac',
+    wav: 'audio/wav',
+    wave: 'audio/wav',
+    ogg: 'audio/ogg',
+    oga: 'audio/ogg',
+    opus: 'audio/ogg',
+    flac: 'audio/flac',
+    weba: 'audio/webm',
+    mp4: 'video/mp4',
+    m4v: 'video/mp4',
+    webm: 'video/webm',
+    ogv: 'video/ogg',
+};
+
+export function inferPlayableMediaContentType(declaredMediaType?: string, fileName?: string): string {
+    const cleanDeclared = typeof declaredMediaType === 'string' ? declaredMediaType.trim() : '';
+    const baseMime = cleanDeclared.split(';')[0]?.trim().toLowerCase() ?? '';
+    if (cleanDeclared && baseMime !== 'application/octet-stream' && baseMime !== 'binary/octet-stream') {
+        return cleanDeclared;
+    }
+    if (typeof fileName === 'string') {
+        const trimmed = fileName.trim();
+        const dot = trimmed.lastIndexOf('.');
+        if (dot >= 0 && dot < trimmed.length - 1) {
+            const ext = trimmed.slice(dot + 1).toLowerCase();
+            const mapped = PLAYABLE_EXT_CONTENT_TYPES[ext];
+            if (mapped) return mapped;
+        }
+    }
+    return cleanDeclared || 'application/octet-stream';
+}
+
+export type ByteRangeParseResult =
+    | { readonly kind: 'none' }
+    | { readonly kind: 'unsatisfiable' }
+    | { readonly kind: 'ok'; readonly start: number; readonly end: number };
+
+export function parseSingleByteRange(rangeHeader: string | undefined, totalLength: number): ByteRangeParseResult {
+    if (typeof rangeHeader !== 'string') return { kind: 'none' };
+    const trimmed = rangeHeader.trim();
+    if (!trimmed.toLowerCase().startsWith('bytes=')) return { kind: 'none' };
+    const spec = trimmed.slice(6).trim();
+    // Multi-range requests fall back to full 200 per RFC 9110 §14.2
+    if (!spec || spec.includes(',')) return { kind: 'none' };
+    const match = /^(\d*)-(\d*)$/.exec(spec);
+    if (!match) return { kind: 'none' };
+    const [, startRaw, endRaw] = match;
+    if (!startRaw && !endRaw) return { kind: 'none' };
+    if (totalLength <= 0) return { kind: 'unsatisfiable' };
+
+    if (!startRaw && endRaw) {
+        const suffixLen = Number(endRaw);
+        if (!Number.isSafeInteger(suffixLen) || suffixLen <= 0) return { kind: 'unsatisfiable' };
+        const start = Math.max(0, totalLength - suffixLen);
+        return { kind: 'ok', start, end: totalLength - 1 };
+    }
+
+    const start = Number(startRaw);
+    if (!Number.isSafeInteger(start) || start < 0 || start >= totalLength) {
+        return { kind: 'unsatisfiable' };
+    }
+    if (!endRaw) {
+        return { kind: 'ok', start, end: totalLength - 1 };
+    }
+    const requestedEnd = Number(endRaw);
+    if (!Number.isSafeInteger(requestedEnd) || requestedEnd < start) {
+        return { kind: 'unsatisfiable' };
+    }
+    return { kind: 'ok', start, end: Math.min(totalLength - 1, requestedEnd) };
+}
+
 export function buildContentDisposition(disposition: 'inline' | 'attachment', fileName?: string): string | null {
     const raw = typeof fileName === 'string' ? fileName : '';
     const cleaned = raw.replace(/[\x00-\x1f\x7f/\\]/g, '_').trim();
@@ -518,6 +594,11 @@ export class ThreemaCoreServer {
     private readonly _log: Pick<Console, 'info' | 'warn' | 'error'>;
     private readonly _startedAtMs = Date.now();
     private readonly _staticCache = new Map<string, CachedStaticAsset>();
+    private readonly _mediaStreamCache = new Map<
+        string,
+        { readonly buf: Buffer; readonly mediaType: string; readonly fileName?: string; expiresAt: number }
+    >();
+    private _mediaStreamCacheBytes = 0;
     private readonly _subscribers = new Set<WsSubscriber>();
     private readonly _server: http.Server;
     private readonly _wss: WebSocketServer;
@@ -613,6 +694,8 @@ export class ThreemaCoreServer {
     public async close(): Promise<void> {
         this._unsubscribeRuntime?.();
         this._unsubscribeRuntime = undefined;
+        this._mediaStreamCache.clear();
+        this._mediaStreamCacheBytes = 0;
         this._messageCache.close();
         this._fastPredict.close();
         this._baseWordPredict.close();
@@ -640,6 +723,12 @@ export class ThreemaCoreServer {
                     const msgId = typeof ev.payload.messageId === 'string' ? ev.payload.messageId : undefined;
                     if (msgId) {
                         this._messageCache.removeMessage(ev.chatId, msgId);
+                        const mKey = `${ev.chatId}\x1f${msgId}`;
+                        const cachedMedia = this._mediaStreamCache.get(mKey);
+                        if (cachedMedia) {
+                            this._mediaStreamCacheBytes = Math.max(0, this._mediaStreamCacheBytes - cachedMedia.buf.length);
+                            this._mediaStreamCache.delete(mKey);
+                        }
                     } else {
                         this._messageCache.invalidate(ev.chatId);
                     }
@@ -2200,8 +2289,8 @@ export class ThreemaCoreServer {
             return;
         }
 
-        // GET /v1/conversations/:chatId/messages/:messageId/media
-            if (method === 'GET' && subAction === 'messages' && mediaMsgId !== undefined && msgSubAction === 'media') {
+        // GET / HEAD /v1/conversations/:chatId/messages/:messageId/media (with RFC 9110 Range support for <audio>/<video> seeking)
+            if ((method === 'GET' || method === 'HEAD') && subAction === 'messages' && mediaMsgId !== undefined && msgSubAction === 'media') {
                 if (!isValidMessageId(mediaMsgId)) {
                     sendJson(res, 400, { error: { code: 'INVALID_MESSAGE_ID', message: 'Malformed messageId' } });
                     return;
@@ -2215,25 +2304,93 @@ export class ThreemaCoreServer {
                     sendJson(res, 404, { error: { code: 'CONVERSATION_NOT_FOUND', message: 'Conversation not found' } });
                     return;
                 }
-                const media = await this._runtime.getMedia(chatId, mediaMsgId);
-                if (!media) {
-                    sendJson(res, 404, { error: { code: 'MEDIA_NOT_FOUND', message: 'Media not found' } });
-                    return;
+                const cacheKey = `${chatId}\x1f${mediaMsgId}`;
+                const nowMs = Date.now();
+                let cachedEntry = this._mediaStreamCache.get(cacheKey);
+                if (cachedEntry && cachedEntry.expiresAt <= nowMs) {
+                    this._mediaStreamCacheBytes = Math.max(0, this._mediaStreamCacheBytes - cachedEntry.buf.length);
+                    this._mediaStreamCache.delete(cacheKey);
+                    cachedEntry = undefined;
                 }
-                const buf = Buffer.from(media.bytes);
+                if (!cachedEntry) {
+                    const media = await this._runtime.getMedia(chatId, mediaMsgId);
+                    if (!media) {
+                        sendJson(res, 404, { error: { code: 'MEDIA_NOT_FOUND', message: 'Media not found' } });
+                        return;
+                    }
+                    const freshBuf = Buffer.from(media.bytes);
+                    cachedEntry = {
+                        buf: freshBuf,
+                        mediaType: media.mediaType || 'application/octet-stream',
+                        fileName: media.fileName,
+                        expiresAt: nowMs + 60_000,
+                    };
+                    // Cache active media streams up to 48 MiB total so rapid Range probes (<audio>/<video> seeking)
+                    // serve from RAM in <0.2ms without re-decrypting from BearSSL storage on every chunk.
+                    const maxCacheBytes = 48 * 1024 * 1024;
+                    if (freshBuf.length <= 26 * 1024 * 1024) {
+                        for (const [k, v] of this._mediaStreamCache) {
+                            if (v.expiresAt <= nowMs || this._mediaStreamCacheBytes + freshBuf.length > maxCacheBytes) {
+                                this._mediaStreamCacheBytes = Math.max(0, this._mediaStreamCacheBytes - v.buf.length);
+                                this._mediaStreamCache.delete(k);
+                            }
+                        }
+                        if (this._mediaStreamCacheBytes + freshBuf.length <= maxCacheBytes) {
+                            this._mediaStreamCache.set(cacheKey, cachedEntry);
+                            this._mediaStreamCacheBytes += freshBuf.length;
+                        }
+                    }
+                } else {
+                    cachedEntry.expiresAt = nowMs + 60_000;
+                }
+                const buf = cachedEntry.buf;
                 const forceDownload = url.searchParams.get('download') === '1';
+                const contentType = inferPlayableMediaContentType(cachedEntry.mediaType, cachedEntry.fileName);
                 const contentDisposition = buildContentDisposition(
                     forceDownload ? 'attachment' : 'inline',
-                    media.fileName,
+                    cachedEntry.fileName,
                 );
+                const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+                if (!forceDownload && rangeHeader) {
+                    const parsedRange = parseSingleByteRange(rangeHeader, buf.length);
+                    if (parsedRange.kind === 'unsatisfiable') {
+                        res.writeHead(416, {
+                            ...baseSecurityHeaders(),
+                            'content-range': `bytes */${buf.length}`,
+                            'accept-ranges': 'bytes',
+                            'content-length': 0,
+                            'cache-control': 'private, no-store',
+                            'x-content-type-options': 'nosniff',
+                        });
+                        res.end();
+                        return;
+                    }
+                    if (parsedRange.kind === 'ok') {
+                        const slice = buf.subarray(parsedRange.start, parsedRange.end + 1);
+                        res.writeHead(206, {
+                            ...baseSecurityHeaders(),
+                            'content-type': contentType,
+                            'content-length': slice.length,
+                            'content-range': `bytes ${parsedRange.start}-${parsedRange.end}/${buf.length}`,
+                            'accept-ranges': 'bytes',
+                            'cache-control': 'private, no-store',
+                            'x-content-type-options': 'nosniff',
+                            ...(contentDisposition ? { 'content-disposition': contentDisposition } : {}),
+                        });
+                        res.end(method === 'HEAD' ? undefined : slice);
+                        return;
+                    }
+                }
                 res.writeHead(200, {
-                    'content-type': media.mediaType || 'application/octet-stream',
+                    ...baseSecurityHeaders(),
+                    'content-type': contentType,
                     'content-length': buf.length,
+                    'accept-ranges': 'bytes',
                     'cache-control': 'private, no-store',
                     'x-content-type-options': 'nosniff',
                     ...(contentDisposition ? { 'content-disposition': contentDisposition } : {}),
                 });
-                res.end(buf);
+                res.end(method === 'HEAD' ? undefined : buf);
                 return;
             }
 

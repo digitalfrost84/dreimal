@@ -49,28 +49,86 @@ export function createManageDialogsController({
   const groupNameInput = document.getElementById('new-group-name');
   const groupMemberSearch = document.getElementById('new-group-member-search');
   const groupMembersList = document.getElementById('new-group-members-list');
+  const groupErrorEl = document.getElementById('new-group-error');
   const groupSubmitBtn = document.getElementById('new-group-submit');
+
+  function setGroupError(msg, focusField = false) {
+    if (groupNameInput) {
+      groupNameInput.setAttribute('aria-invalid', msg ? 'true' : 'false');
+      if (msg && groupErrorEl?.id) groupNameInput.setAttribute('aria-describedby', groupErrorEl.id);
+      else groupNameInput.removeAttribute('aria-describedby');
+    }
+    if (!groupErrorEl) {
+      if (msg) showToast?.(msg);
+      return;
+    }
+    groupErrorEl.textContent = msg || '';
+    groupErrorEl.hidden = !msg;
+    if (focusField) groupNameInput?.focus();
+  }
+
+  function setContactInvalid(isInvalid) {
+    if (!contactIdInput) return;
+    contactIdInput.setAttribute('aria-invalid', isInvalid ? 'true' : 'false');
+    if (isInvalid && contactStatusEl?.id) contactIdInput.setAttribute('aria-describedby', contactStatusEl.id);
+    else contactIdInput.removeAttribute('aria-describedby');
+  }
+
+  groupNameInput?.addEventListener('input', () => {
+    if (groupErrorEl && !groupErrorEl.hidden) setGroupError('');
+  });
+  contactIdInput?.addEventListener('input', () => {
+    setContactInvalid(false);
+  });
 
   installDialogFallback(newDialog);
   const selectedNewGroupMembers = new Set();
 
-  function setNewDialogTab(tab) {
+  function normalizeThreemaId(raw) {
+    let s = String(raw || '').trim();
+    // Accept pasted Threema links (https://threema.id/JSUF7EHX) and formatting quirks (spaces, hyphens)
+    const urlMatch = s.match(/threema\.id\/([A-Za-z0-9*-]+)/i);
+    if (urlMatch) s = urlMatch[1];
+    return s.replace(/[\s-]+/g, '').toUpperCase();
+  }
+
+  function setNewDialogTab(tab, { focus = false } = {}) {
     const isGroup = tab === 'group';
     if (newTabContact) {
       newTabContact.classList.toggle('is-active', !isGroup);
       newTabContact.setAttribute('aria-selected', String(!isGroup));
+      newTabContact.tabIndex = isGroup ? -1 : 0;
     }
     if (newTabGroup) {
       newTabGroup.classList.toggle('is-active', isGroup);
       newTabGroup.setAttribute('aria-selected', String(isGroup));
+      newTabGroup.tabIndex = isGroup ? 0 : -1;
     }
     if (newContactPane) newContactPane.hidden = isGroup;
     if (newGroupPane) newGroupPane.hidden = !isGroup;
     if (isGroup) renderNewGroupMemberPicker();
+    if (focus) {
+      (isGroup ? newTabGroup : newTabContact)?.focus({ preventScroll: true });
+    }
   }
+
+  const newTabList = newTabContact?.closest('[role="tablist"]');
+  newTabList?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft' || ev.key === 'Home' || ev.key === 'End') {
+      ev.preventDefault();
+      const currentlyGroup = newTabGroup?.getAttribute('aria-selected') === 'true';
+      if (ev.key === 'Home') setNewDialogTab('contact', { focus: true });
+      else if (ev.key === 'End') setNewDialogTab('group', { focus: true });
+      else setNewDialogTab(currentlyGroup ? 'contact' : 'group', { focus: true });
+    }
+  });
 
   function renderNewGroupMemberPicker() {
     if (!groupMembersList) return;
+    const focusedId =
+      document.activeElement instanceof HTMLElement && groupMembersList.contains(document.activeElement)
+        ? document.activeElement.dataset.identity || null
+        : null;
     const q = (groupMemberSearch?.value || '').trim().toLowerCase();
     const contacts = (getConversations?.() || []).filter((c) => c.type === 'contact' && c.identity);
     const filtered = q
@@ -121,6 +179,10 @@ export function createManageDialogsController({
       }
     }
     groupMembersList.replaceChildren(frag);
+    if (focusedId) {
+      const nextFocus = groupMembersList.querySelector(`[data-identity="${CSS.escape(focusedId)}"]`);
+      if (nextFocus instanceof HTMLElement) nextFocus.focus({ preventScroll: true });
+    }
   }
 
   function openNewDialog(defaultTab = 'contact') {
@@ -145,12 +207,15 @@ export function createManageDialogsController({
   groupMemberSearch?.addEventListener('input', () => renderNewGroupMemberPicker());
 
   contactLookupBtn?.addEventListener('click', async () => {
-    const id = (contactIdInput?.value || '').trim().toUpperCase();
+    const id = normalizeThreemaId(contactIdInput?.value);
     if (contactIdInput) contactIdInput.value = id;
     if (!/^[A-Z0-9*][A-Z0-9]{7}$/.test(id)) {
       if (contactStatusEl) contactStatusEl.textContent = 'Bitte gültige 8-stellige Threema-ID eingeben.';
+      setContactInvalid(true);
+      contactIdInput?.focus();
       return;
     }
+    setContactInvalid(false);
     if (contactStatusEl) contactStatusEl.textContent = 'Prüfe ID…';
     try {
       const res = await apiFetch('/v1/contacts/lookup', {
@@ -178,11 +243,15 @@ export function createManageDialogsController({
 
   contactForm?.addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    const identity = (contactIdInput?.value || '').trim().toUpperCase();
+    const identity = normalizeThreemaId(contactIdInput?.value);
+    if (contactIdInput && identity) contactIdInput.value = identity;
     if (!/^[A-Z0-9*][A-Z0-9]{7}$/.test(identity)) {
       if (contactStatusEl) contactStatusEl.textContent = 'Bitte gültige 8-stellige Threema-ID eingeben.';
+      setContactInvalid(true);
+      contactIdInput?.focus();
       return;
     }
+    setContactInvalid(false);
     if (contactSubmitBtn) contactSubmitBtn.disabled = true;
     try {
       const res = await apiFetch('/v1/contacts', {
@@ -197,6 +266,8 @@ export function createManageDialogsController({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         if (contactStatusEl) contactStatusEl.textContent = data?.error?.message || 'Kontakt konnte nicht angelegt werden.';
+        setContactInvalid(true);
+        contactIdInput?.focus();
         return;
       }
       newDialog?.close();
@@ -211,7 +282,11 @@ export function createManageDialogsController({
   groupForm?.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const name = (groupNameInput?.value || '').trim();
-    if (!name) return;
+    if (!name) {
+      setGroupError('Bitte gib einen Gruppennamen ein.', true);
+      return;
+    }
+    setGroupError('');
     if (groupSubmitBtn) groupSubmitBtn.disabled = true;
     try {
       const res = await apiFetch('/v1/groups', {
@@ -224,7 +299,7 @@ export function createManageDialogsController({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        showToast?.(data?.error?.message || 'Gruppe konnte nicht erstellt werden');
+        setGroupError(data?.error?.message || 'Gruppe konnte nicht erstellt werden — bitte erneut versuchen.', true);
         return;
       }
       newDialog?.close();
@@ -247,7 +322,17 @@ export function createManageDialogsController({
   const accBlockUnknown = document.getElementById('threema-block-unknown');
   const accBlockedList = document.getElementById('threema-blocked-list');
   const accDirtyHint = document.getElementById('threema-account-dirty-hint');
+  const accErrorEl = document.getElementById('threema-account-error');
   const accSaveBtn = document.getElementById('threema-account-save-btn');
+
+  function setAccountError(msg) {
+    if (!accErrorEl) {
+      if (msg) showToast?.(msg);
+      return;
+    }
+    accErrorEl.textContent = msg || '';
+    accErrorEl.hidden = !msg;
+  }
 
   let currentAccountSettings = null;
   let accountSnapshot = null;
@@ -322,10 +407,13 @@ export function createManageDialogsController({
           body: JSON.stringify({ blockedIdentities: next }),
         });
         if (res.ok) {
+          setAccountError('');
           currentAccountSettings = await res.json();
           renderBlockedList(currentAccountSettings.blockedIdentities || []);
           onAccountStateChange?.(currentAccountSettings);
           showToast?.(`${id} entblockt`);
+        } else {
+          setAccountError(`${id} konnte nicht entblockt werden — bitte erneut versuchen.`);
         }
       });
       chip.append(lbl, rm);
@@ -404,6 +492,7 @@ export function createManageDialogsController({
 
   accSaveBtn?.addEventListener('click', async () => {
     if (!accSaveBtn) return;
+    setAccountError('');
     accSaveBtn.disabled = true;
     try {
       const patch = {
@@ -419,12 +508,14 @@ export function createManageDialogsController({
         body: JSON.stringify(patch),
       });
       if (!res.ok) {
-        showToast?.('Threema-Einstellungen konnten nicht gespeichert werden');
+        setAccountError('Threema-Einstellungen konnten nicht gespeichert werden — bitte erneut versuchen.');
         return;
       }
       currentAccountSettings = await res.json();
       renderAccountSettings(currentAccountSettings);
       showToast?.('Threema-Einstellungen gespeichert');
+    } catch {
+      setAccountError('Verbindung zum Server fehlgeschlagen — Einstellungen wurden nicht gespeichert.');
     } finally {
       accSaveBtn.disabled = false;
     }

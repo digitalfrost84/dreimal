@@ -4,11 +4,11 @@ import {
   createFullTextSearchController,
   createTypingController,
   isDesktopAppHost,
-} from './chat-actions.js?v=4';
+} from './chat-actions.js?v=6';
 import { DictationController } from './dictation.js?v=11';
 import { EMOJI_SHORTCODES } from './emojis.js?v=8';
 import { analyzeEmojiOnly, appendEmojifiedText, setEmojifiedText } from './emoji-render.js?v=15';
-import { createManageDialogsController } from './manage-dialogs.js?v=3';
+import { createManageDialogsController } from './manage-dialogs.js?v=5';
 import {
   appendTextWithMentions,
   buildInlineMediaElement,
@@ -16,8 +16,9 @@ import {
   createMentionAutocomplete,
   createPollCreatorController,
   createVoiceNoteRecorder,
-} from './media-composer.js?v=3';
-import { createMessageActionsController } from './message-actions.js?v=6';
+  revokeInlineMediaBlobs,
+} from './media-composer.js?v=7';
+import { createMessageActionsController } from './message-actions.js?v=8';
 import {
   DELETED_MESSAGE_LABEL,
   STATUS_MESSAGE_FALLBACK,
@@ -43,7 +44,7 @@ import {
   PREFETCH_TARGET_BUFFER,
   PREPEND_BATCH_SIZE,
   TRIM_TAIL_KEEP_COUNT,
-} from './message-history.js?v=1';
+} from './message-history.js?v=2';
 import { normalizeReplyBackend, normalizeSensitivity, WordPredictController } from './word-predict.js?v=15';
 
 // Classic v1-style Threema WebGUI — zero innerHTML, strict CSP + Trusted Types compliant.
@@ -73,11 +74,31 @@ const swUrlPolicy = window.trustedTypes?.createPolicy('threema-sw', {
 
 function registerServiceWorker() {
   if (!('serviceWorker' in navigator)) return;
-  const rawUrl = '/sw.js?v=29';
+  const rawUrl = '/sw.js?v=32';
   const scriptUrl = swUrlPolicy ? swUrlPolicy.createScriptURL(rawUrl) : rawUrl;
   void navigator.serviceWorker
     .register(scriptUrl, { scope: '/', updateViaCache: 'none' })
     .catch(() => undefined);
+}
+
+const NAV_SESSION_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+let navLastDepth = 0;
+// Coordinates programmatic history unwinds so Back from any chat ALWAYS lands on the chat list
+// (never bouncing into a previous chat after deep-links, notifications, or group-member jumps).
+let pendingNavSync = null;
+let suppressChatInfoHistoryPop = false;
+let suppressMediaHistoryPop = false;
+
+function getListUrl() {
+  return `${location.pathname || '/'}${location.search || ''}`;
+}
+
+function makeListHistoryState() {
+  return { view: 'list', navSession: NAV_SESSION_ID, navDepth: 0 };
+}
+
+function makeChatHistoryState(chatId) {
+  return { view: 'chat', chatId, navSession: NAV_SESSION_ID, navDepth: 1 };
 }
 
 const state = {
@@ -245,8 +266,14 @@ const els = {
   attachmentSendAsFile: document.getElementById('attachment-send-as-file'),
   attachmentClear: document.getElementById('attachment-clear'),
   mentionPopover: document.getElementById('mention-popover'),
+  composerMoreBtn: document.getElementById('composer-more-btn'),
+  composerMorePopover: document.getElementById('composer-more-popover'),
   pollBtn: document.getElementById('poll-btn'),
   emojiPickerBtn: document.getElementById('emoji-picker-btn'),
+  voiceRecordBtn: document.getElementById('voice-record-btn'),
+  chatErrorBanner: document.getElementById('chat-error-banner'),
+  chatErrorText: document.getElementById('chat-error-text'),
+  chatErrorClose: document.getElementById('chat-error-close'),
   linkPreviewBar: document.getElementById('link-preview-bar'),
   linkPreviewTitle: document.getElementById('link-preview-title'),
   linkPreviewDesc: document.getElementById('link-preview-desc'),
@@ -276,6 +303,7 @@ const els = {
   sendBtn: document.getElementById('send-btn'),
   chatInfoDialog: document.getElementById('chat-info-dialog'),
   chatInfoTitle: document.getElementById('chat-info-title'),
+  chatInfoError: document.getElementById('chat-info-error'),
   chatInfoBody: document.getElementById('chat-info-body'),
   chatInfoClose: document.getElementById('chat-info-close'),
   mediaDialog: document.getElementById('media-dialog'),
@@ -284,41 +312,606 @@ const els = {
   mediaDialogClose: document.getElementById('media-dialog-close'),
 };
 
-async function jumpToMessageElement(messageId) {
-  if (!messageId) return;
-  const findTarget = () =>
-    els.messagesScroll?.querySelector?.(`.msg-row[data-message-id="${CSS.escape(String(messageId))}"]`);
-  let target = findTarget();
-  if (!target && state.activeChatId) {
-    // Load context window around older message (search hit or old quote)
-    const chatId = state.activeChatId;
-    const gen = state.fetchGen;
-    try {
-      const res = await apiFetch(
-        `/v1/conversations/${encodeURIComponent(chatId)}/messages?around=${encodeURIComponent(messageId)}&limit=40`,
-      );
-      if (res.ok && state.activeChatId === chatId && gen === state.fetchGen) {
-        const data = await res.json();
-        const fetched = Array.isArray(data.messages) ? data.messages : [];
-        if (fetched.length > 0) {
-          messageHistory.applyLatestPage(chatId, fetched, { hasMore: true, initialWindowSize: Math.max(40, fetched.length) });
-          renderMessages(chatId, { stickBottom: false });
-          target = findTarget();
+const DRAFTS_STORAGE_KEY = 'threema.drafts.v1';
+let draftPersistTimer = null;
+
+function loadPersistedDrafts() {
+  try {
+    const raw = localStorage.getItem(DRAFTS_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return;
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof k === 'string' && typeof v === 'string' && v.length > 0) {
+        state.draftsByChat.set(k, v);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function writeDraftsToStorage() {
+  try {
+    const obj = {};
+    let count = 0;
+    for (const [k, v] of state.draftsByChat.entries()) {
+      if (typeof v === 'string' && v.length > 0) {
+        obj[k] = v;
+        count++;
+        if (count >= 100) break;
+      }
+    }
+    if (count === 0) {
+      localStorage.removeItem(DRAFTS_STORAGE_KEY);
+    } else {
+      localStorage.setItem(DRAFTS_STORAGE_KEY, JSON.stringify(obj));
+    }
+  } catch {
+    // ignore storage quota/privacy errors
+  }
+}
+
+function scheduleDraftPersist() {
+  clearTimeout(draftPersistTimer);
+  draftPersistTimer = setTimeout(() => {
+    draftPersistTimer = null;
+    writeDraftsToStorage();
+  }, 250);
+}
+
+function setDraft(chatId, value) {
+  if (!chatId) return;
+  const text = typeof value === 'string' ? value : '';
+  if (text.length > 0) {
+    state.draftsByChat.set(chatId, text);
+  } else {
+    state.draftsByChat.delete(chatId);
+  }
+  scheduleDraftPersist();
+}
+
+function captureActiveDraft() {
+  const chatId = state.activeChatId;
+  if (!chatId) return;
+  const value = messageActions.isEditing()
+    ? (messageActions.getSavedDraft() ?? '')
+    : (els.composerInput?.value ?? '');
+  if (value.length > 0) {
+    state.draftsByChat.set(chatId, value);
+  } else {
+    state.draftsByChat.delete(chatId);
+  }
+}
+
+function flushDraftsNow() {
+  clearTimeout(draftPersistTimer);
+  draftPersistTimer = null;
+  captureActiveDraft();
+  writeDraftsToStorage();
+}
+
+function clearAllDrafts() {
+  clearTimeout(draftPersistTimer);
+  draftPersistTimer = null;
+  state.draftsByChat.clear();
+  try {
+    localStorage.removeItem(DRAFTS_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function showChatError(msg) {
+  if (!els.chatErrorBanner || !els.chatErrorText) {
+    if (msg) messageActions.showToast(msg, { durationMs: 6000 });
+    return;
+  }
+  els.chatErrorText.textContent = msg || '';
+  els.chatErrorBanner.hidden = !msg;
+}
+
+function clearChatError() {
+  if (els.chatErrorBanner) els.chatErrorBanner.hidden = true;
+  if (els.chatErrorText) els.chatErrorText.textContent = '';
+}
+
+function setChatInfoError(msg) {
+  if (!els.chatInfoError) {
+    if (msg) messageActions.showToast(msg, { durationMs: 6000 });
+    return;
+  }
+  els.chatInfoError.textContent = msg || '';
+  els.chatInfoError.hidden = !msg;
+}
+
+els.chatErrorClose?.addEventListener('click', () => clearChatError());
+loadPersistedDrafts();
+
+// Software Memory (restart^2 cold-boot idempotent workspace persistence + overlay stack isolation)
+const WORKSPACE_STORAGE_KEY = 'threema.workspace.v1';
+const workspaceMemory = (function createWorkspaceMemory() {
+  let loaded = {
+    activeChatId: null,
+    activeTab: 'chats',
+    sidebarScrollTop: 0,
+    chatScrollById: {},
+  };
+  let hydratedSidebar = false;
+  let chatScrollRestoring = false;
+  let dirty = false;
+  let persistTimer = null;
+  const overlayStack = [];
+  let searchOverlayActive = false;
+
+  try {
+    const raw = localStorage.getItem(WORKSPACE_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        if (typeof parsed.activeChatId === 'string' && parsed.activeChatId) {
+          loaded.activeChatId = parsed.activeChatId;
+        }
+        if (parsed.activeTab === 'contacts' || parsed.activeTab === 'chats') {
+          loaded.activeTab = parsed.activeTab;
+        }
+        if (typeof parsed.sidebarScrollTop === 'number' && parsed.sidebarScrollTop >= 0) {
+          loaded.sidebarScrollTop = Math.round(parsed.sidebarScrollTop);
+        }
+        if (parsed.chatScrollById && typeof parsed.chatScrollById === 'object') {
+          loaded.chatScrollById = { ...parsed.chatScrollById };
         }
       }
+    }
+  } catch {
+    // ignore storage errors
+  }
+
+  function getSidebarScroller() {
+    return els.chatListScroll || els.chatList;
+  }
+
+  function writeNow() {
+    if (!dirty) return;
+    try {
+      const chatKeys = Object.keys(loaded.chatScrollById);
+      if (chatKeys.length > 60) {
+        const trimmed = {};
+        for (const k of chatKeys.slice(-60)) trimmed[k] = loaded.chatScrollById[k];
+        loaded.chatScrollById = trimmed;
+      }
+      localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(loaded));
+    } catch {
+      // ignore storage quota/privacy errors
+    }
+  }
+
+  function scheduleWrite() {
+    if (!dirty) return;
+    clearTimeout(persistTimer);
+    persistTimer = setTimeout(() => {
+      persistTimer = null;
+      writeNow();
+    }, 250);
+  }
+
+  function markDirtyAndSchedule() {
+    dirty = true;
+    scheduleWrite();
+  }
+
+  function setActiveChat(chatId) {
+    loaded.activeChatId = chatId || null;
+    markDirtyAndSchedule();
+  }
+
+  function setActiveTab(tab) {
+    loaded.activeTab = tab === 'contacts' ? 'contacts' : 'chats';
+    markDirtyAndSchedule();
+  }
+
+  function recordSidebarScroll() {
+    const scroller = getSidebarScroller();
+    if (!hydratedSidebar || !scroller) return;
+    // Never overwrite baseline scroll while a transient overlay (search or archive) is active,
+    // or when the container is unhydrated / hidden (0x0 cold-start).
+    if (state.searchQuery.trim() || state.showArchived || overlayStack.length > 0) return;
+    if (scroller.clientHeight <= 0 || scroller.scrollHeight <= scroller.clientHeight) return;
+    loaded.sidebarScrollTop = Math.round(scroller.scrollTop);
+    markDirtyAndSchedule();
+  }
+
+  function pushOverlay(kind) {
+    const scroller = getSidebarScroller();
+    overlayStack.push({ kind, scrollTop: scroller ? scroller.scrollTop : 0 });
+  }
+
+  function popOverlay(kind) {
+    const idx = overlayStack.findLastIndex((e) => e.kind === kind);
+    if (idx < 0) return null;
+    const [entry] = overlayStack.splice(idx, 1);
+    return entry;
+  }
+
+  function setSearchOverlay(active) {
+    const next = Boolean(active);
+    if (next === searchOverlayActive) return null;
+    searchOverlayActive = next;
+    if (next) {
+      pushOverlay('search');
+      return null;
+    }
+    return popOverlay('search');
+  }
+
+  function beginChatRestore() {
+    chatScrollRestoring = true;
+  }
+
+  function finishChatRestore() {
+    requestAnimationFrame(() => {
+      chatScrollRestoring = false;
+    });
+  }
+
+  function captureChatScroll(chatId) {
+    if (chatScrollRestoring) return;
+    const scroller = els.messagesScroll;
+    if (!chatId || !scroller || scroller.clientHeight <= 0 || scroller.scrollHeight <= 0) return;
+    const rows = scroller.querySelectorAll('.msg-row[data-message-id]');
+    if (rows.length === 0) return;
+    const atBottom = isNearBottom(scroller);
+    if (atBottom) {
+      loaded.chatScrollById[chatId] = { atBottom: true, scrollTop: Math.round(scroller.scrollTop), anchorMsgId: null, anchorOffset: 0 };
+      markDirtyAndSchedule();
+      return;
+    }
+    const scrollerTop = scroller.getBoundingClientRect().top;
+    let anchorMsgId = null;
+    let anchorOffset = 0;
+    for (const row of rows) {
+      const r = row.getBoundingClientRect();
+      if (r.bottom >= scrollerTop + 4) {
+        anchorMsgId = row.dataset.messageId || null;
+        anchorOffset = Math.round(r.top - scrollerTop);
+        break;
+      }
+    }
+    loaded.chatScrollById[chatId] = {
+      atBottom: false,
+      scrollTop: Math.round(scroller.scrollTop),
+      anchorMsgId,
+      anchorOffset,
+    };
+    markDirtyAndSchedule();
+  }
+
+  function getChatScroll(chatId) {
+    const entry = chatId ? loaded.chatScrollById[chatId] : null;
+    return entry && typeof entry === 'object' ? entry : null;
+  }
+
+  function restoreChatScroll(chatId) {
+    const scroller = els.messagesScroll;
+    const saved = getChatScroll(chatId);
+    if (!scroller || !saved || saved.atBottom) return false;
+    if (saved.anchorMsgId) {
+      const el = scroller.querySelector(`.msg-row[data-message-id="${CSS.escape(saved.anchorMsgId)}"]`);
+      if (el instanceof HTMLElement) {
+        const scrollerTop = scroller.getBoundingClientRect().top;
+        const delta = el.getBoundingClientRect().top - scrollerTop - (Number(saved.anchorOffset) || 0);
+        scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
+        return true;
+      }
+    }
+    if (typeof saved.scrollTop === 'number' && saved.scrollTop >= 0) {
+      scroller.scrollTop = Math.min(saved.scrollTop, Math.max(0, scroller.scrollHeight - scroller.clientHeight));
+      return true;
+    }
+    return false;
+  }
+
+  function hydrateSidebarOnce() {
+    if (hydratedSidebar) return;
+    const scroller = getSidebarScroller();
+    if (!scroller || scroller.clientHeight <= 0 || els.chatList.children.length === 0) return;
+    hydratedSidebar = true;
+    if (!state.searchQuery.trim() && !state.showArchived && loaded.sidebarScrollTop > 0) {
+      scroller.scrollTop = Math.min(loaded.sidebarScrollTop, Math.max(0, scroller.scrollHeight - scroller.clientHeight));
+    }
+  }
+
+  function flushNow() {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+    if (state.activeChatId && !chatScrollRestoring) {
+      captureChatScroll(state.activeChatId);
+    }
+    recordSidebarScroll();
+    writeNow();
+  }
+
+  function clearAll() {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+    loaded = { activeChatId: null, activeTab: 'chats', sidebarScrollTop: 0, chatScrollById: {} };
+    dirty = false;
+    overlayStack.length = 0;
+    searchOverlayActive = false;
+    try {
+      localStorage.removeItem(WORKSPACE_STORAGE_KEY);
     } catch {
       // ignore
     }
   }
-  if (!target) {
-    messageActions.showToast('Nachricht konnte nicht im Verlauf gefunden werden');
-    return;
+
+  return {
+    getSavedActiveChatId: () => loaded.activeChatId,
+    getSavedActiveTab: () => loaded.activeTab,
+    setActiveChat,
+    setActiveTab,
+    recordSidebarScroll,
+    pushOverlay,
+    popOverlay,
+    setSearchOverlay,
+    beginChatRestore,
+    finishChatRestore,
+    captureChatScroll,
+    getChatScroll,
+    restoreChatScroll,
+    hydrateSidebarOnce,
+    flushNow,
+    clearAll,
+  };
+})();
+
+if (workspaceMemory.getSavedActiveTab() === 'contacts') {
+  state.activeTab = 'contacts';
+}
+
+// W3C ARIA APG helpers for roving-tabindex radiogroups & tablists
+function syncRadioGroupTabindex(group) {
+  if (!group) return;
+  const radios = [...group.querySelectorAll('[role="radio"]')].filter((el) => !el.hidden);
+  if (radios.length === 0) return;
+  const checked = radios.find((r) => r.getAttribute('aria-checked') === 'true') || radios[0];
+  for (const r of radios) {
+    r.tabIndex = r === checked ? 0 : -1;
   }
-  target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  target.classList.remove('is-highlighted');
-  void target.offsetWidth;
-  target.classList.add('is-highlighted');
-  setTimeout(() => target.classList.remove('is-highlighted'), 1800);
+}
+
+function wireAriaRadioGroups() {
+  document.addEventListener('keydown', (ev) => {
+    const target = ev.target instanceof HTMLElement ? ev.target : null;
+    if (!target || target.getAttribute('role') !== 'radio') return;
+    const group = target.closest('[role="radiogroup"]');
+    if (!group) return;
+    const keys = ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', 'Home', 'End'];
+    if (!keys.includes(ev.key)) return;
+    const radios = [...group.querySelectorAll('[role="radio"]')].filter(
+      (el) => !el.hidden && !el.disabled && el.getAttribute('aria-disabled') !== 'true',
+    );
+    if (radios.length <= 1) return;
+    const idx = radios.indexOf(target);
+    if (idx < 0) return;
+    ev.preventDefault();
+    let nextIdx = idx;
+    if (ev.key === 'ArrowRight' || ev.key === 'ArrowDown') nextIdx = (idx + 1) % radios.length;
+    else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowUp') nextIdx = (idx - 1 + radios.length) % radios.length;
+    else if (ev.key === 'Home') nextIdx = 0;
+    else if (ev.key === 'End') nextIdx = radios.length - 1;
+    const next = radios[nextIdx];
+    if (next) {
+      for (const r of radios) r.tabIndex = r === next ? 0 : -1;
+      next.focus({ preventScroll: true });
+      next.click();
+    }
+  });
+  for (const group of document.querySelectorAll('[role="radiogroup"]')) {
+    syncRadioGroupTabindex(group);
+  }
+}
+wireAriaRadioGroups();
+
+let activeJumpSeq = 0;
+let isProgrammaticJumpActive = false;
+const highlightTimers = new WeakMap();
+
+// await native scrollTo() Promise with scrollend + idle fallback
+function scrollContainerToAsync(scroller, options) {
+  const result = scroller.scrollTo(options);
+  if (result instanceof Promise) {
+    return result;
+  }
+  if (options?.behavior === 'instant' || options?.behavior === 'auto') {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let timeoutId = 0;
+    const finish = () => {
+      clearTimeout(timeoutId);
+      scroller.removeEventListener('scrollend', finish);
+      scroller.removeEventListener('scroll', onScroll);
+      resolve();
+    };
+    const onScroll = () => {
+      clearTimeout(timeoutId);
+      timeoutId = setTimeout(finish, 110);
+    };
+    scroller.addEventListener('scrollend', finish, { once: true });
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    timeoutId = setTimeout(finish, 120);
+  });
+}
+
+async function jumpToMessageElement(messageId) {
+  if (!messageId || !els.messagesScroll) return;
+  const targetIdStr = String(messageId);
+  const chatId = state.activeChatId;
+  if (!chatId) return;
+  const gen = state.fetchGen;
+  const jumpId = ++activeJumpSeq;
+  isProgrammaticJumpActive = true;
+
+  const findTarget = () =>
+    els.messagesScroll?.querySelector?.(`.msg-row[data-message-id="${CSS.escape(targetIdStr)}"]`);
+
+  try {
+    let target = findTarget();
+
+    // 1. Check warm client RAM buffer (`readyOlder`) synchronously before hitting the network
+    if (!target) {
+      const prevFirst = messageHistory.getRendered(chatId)[0];
+      const revealed = messageHistory.revealCachedMessage(chatId, targetIdStr, { contextBefore: 12 });
+      if (revealed.found === 'readyOlder' && revealed.prepended.length > 0) {
+        prependOlderMessagesToDom(chatId, revealed.prepended, prevFirst);
+        target = findTarget();
+      } else if (revealed.found === 'rendered') {
+        renderMessages(chatId, { stickBottom: false, preserveScroll: true });
+        target = findTarget();
+      }
+    }
+
+    // 2. Bounded contiguous backward paging (up to 5 pages = ~300 msgs, served from server RAM cache)
+    //    so yesterday's quotes keep a gap-free thread all the way down to the bottom.
+    if (!target && messageHistory.hasMoreRemote(chatId)) {
+      for (let hop = 0; hop < 5 && !target && messageHistory.hasMoreRemote(chatId); hop++) {
+        const cursor = messageHistory.getOldestKnownId(chatId);
+        if (!cursor) break;
+        let page = null;
+        try {
+          page = await fetchOlderPageFromServer(chatId, cursor, PREFETCH_PAGE_SIZE);
+        } catch {
+          break;
+        }
+        if (jumpId !== activeJumpSeq || state.activeChatId !== chatId || gen !== state.fetchGen) return;
+        if (!page) break;
+        const added = messageHistory.applyOlderPage(chatId, page.messages, {
+          hasMore: page.hasMore,
+          cursorId: cursor,
+        });
+        const prevFirst = messageHistory.getRendered(chatId)[0];
+        const revealed = messageHistory.revealCachedMessage(chatId, targetIdStr, { contextBefore: 12 });
+        if (revealed.found === 'readyOlder' && revealed.prepended.length > 0) {
+          prependOlderMessagesToDom(chatId, revealed.prepended, prevFirst);
+          target = findTarget();
+          break;
+        }
+        if (added === 0) break;
+      }
+    }
+
+    // 3. Deep-history fallback: load dedicated context window around target message
+    if (!target) {
+      try {
+        const res = await apiFetch(
+          `/v1/conversations/${encodeURIComponent(chatId)}/messages?around=${encodeURIComponent(targetIdStr)}&limit=50`,
+        );
+        if (jumpId !== activeJumpSeq || state.activeChatId !== chatId || gen !== state.fetchGen) return;
+        if (res.ok) {
+          const data = await res.json();
+          const fetched = Array.isArray(data.messages) ? data.messages : [];
+          if (fetched.length > 0) {
+            const ctx = messageHistory.applyContextWindow(chatId, fetched, targetIdStr, {
+              contextBefore: 12,
+              hasMoreOlder: data.hasMore !== false,
+            });
+            if (ctx.applied) {
+              renderMessages(chatId, { stickBottom: false, preserveScroll: true });
+              target = findTarget();
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    if (jumpId !== activeJumpSeq || state.activeChatId !== chatId) return;
+    if (!target) {
+      messageActions.showToast('Nachricht konnte nicht im Verlauf gefunden werden');
+      return;
+    }
+
+    const scrollEl = els.messagesScroll;
+
+    // 4. If target sits right at the top boundary and older buffer is warm, reveal a small cushion upfront
+    //    so centering doesn't slam into scrollTop=0 and immediately trigger top-prepend after release.
+    let rows = Array.from(scrollEl.querySelectorAll('.msg-row'));
+    let targetIdx = rows.indexOf(target);
+    if (targetIdx >= 0 && targetIdx < 6 && messageHistory.getReadyOlderCount(chatId) > 0) {
+      const prevFirst = messageHistory.getRendered(chatId)[0];
+      const cushion = messageHistory.drainOlderBatch(chatId, 12);
+      if (cushion.length > 0) {
+        prependOlderMessagesToDom(chatId, cushion, prevFirst);
+        target = findTarget() || target;
+        rows = Array.from(scrollEl.querySelectorAll('.msg-row'));
+        targetIdx = rows.indexOf(target);
+      }
+    }
+
+    // 5. Materialize true layout heights (clear .cv-auto content-visibility placeholders) on all rows
+    //    from the top through target + 1 viewport BEFORE measuring scroll coordinates.
+    const unDeferEnd = targetIdx >= 0 ? Math.min(rows.length - 1, targetIdx + VISIBLE_ABOVE_FOLD_COUNT) : rows.length - 1;
+    for (let i = 0; i <= unDeferEnd; i++) {
+      rows[i]?.classList?.remove('cv-auto');
+    }
+    void scrollEl.scrollHeight;
+
+    const computeCenteredScrollTop = () => {
+      const sRect = scrollEl.getBoundingClientRect();
+      const tRect = target.getBoundingClientRect();
+      const targetTopInContent = scrollEl.scrollTop + (tRect.top - sRect.top);
+      const maxTop = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+      const centered = targetTopInContent - Math.max(0, (scrollEl.clientHeight - tRect.height) / 2);
+      return Math.max(0, Math.min(maxTop, Math.round(centered)));
+    };
+
+    const prefersReducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
+    let desiredTop = computeCenteredScrollTop();
+    const viewH = Math.max(320, scrollEl.clientHeight || 0);
+
+    // Long-distance warp: jump instantly to 1.1 viewports away, then smoothly glide into center
+    if (!prefersReducedMotion && Math.abs(desiredTop - scrollEl.scrollTop) > viewH * 3) {
+      const dir = scrollEl.scrollTop > desiredTop ? 1 : -1;
+      const maxTop = Math.max(0, scrollEl.scrollHeight - viewH);
+      scrollEl.scrollTop = Math.max(0, Math.min(maxTop, desiredTop + Math.round(dir * viewH * 1.1)));
+      desiredTop = computeCenteredScrollTop();
+    }
+
+    await scrollContainerToAsync(scrollEl, {
+      top: desiredTop,
+      behavior: prefersReducedMotion ? 'instant' : 'smooth',
+    });
+
+    if (jumpId !== activeJumpSeq || state.activeChatId !== chatId || !target.isConnected) return;
+
+    // Final precision snap if any offscreen media decoded during the glide
+    const settledTop = computeCenteredScrollTop();
+    if (Math.abs(settledTop - scrollEl.scrollTop) > 24) {
+      scrollEl.scrollTop = settledTop;
+    }
+    updateScrollBottomButton();
+
+    const prevTimer = highlightTimers.get(target);
+    if (prevTimer) clearTimeout(prevTimer);
+    target.classList.remove('is-highlighted');
+    void target.offsetWidth;
+    target.classList.add('is-highlighted');
+    const timer = setTimeout(() => {
+      target.classList.remove('is-highlighted');
+      highlightTimers.delete(target);
+    }, 1800);
+    highlightTimers.set(target, timer);
+  } finally {
+    if (jumpId === activeJumpSeq) {
+      requestAnimationFrame(() => {
+        if (jumpId === activeJumpSeq) {
+          isProgrammaticJumpActive = false;
+        }
+      });
+    }
+  }
 }
 
 function starKey(chatId, messageId) {
@@ -854,12 +1447,17 @@ function setArchiveView(open, { focusTarget = false } = {}) {
     syncArchiveHeader();
     return;
   }
+  if (next) {
+    workspaceMemory.pushOverlay('archive');
+  }
+  const restored = next ? null : workspaceMemory.popOverlay('archive');
   state.showArchived = next;
   syncArchiveHeader();
-  if (els.chatListScroll) {
-    els.chatListScroll.scrollTop = 0;
-  }
   renderChatList();
+  const scroller = els.chatListScroll || els.chatList;
+  if (scroller) {
+    scroller.scrollTop = next ? 0 : (restored?.scrollTop ?? 0);
+  }
   if (focusTarget) {
     if (next) {
       els.archiveBackBtn?.focus();
@@ -919,11 +1517,90 @@ function filteredConversations() {
 const chatRowCache = new Map();
 
 els.chatList.addEventListener('click', (ev) => {
+  if (ev.target.closest?.('.chat-row-menu-btn')) return;
   const row = ev.target.closest?.('.chat-row');
   if (row && row.dataset.chatId) {
     void openConversation(row.dataset.chatId);
   }
 });
+
+// W3C APG Listbox keyboard navigation (side-effect-free focus movement; Enter/Space activates)
+function syncChatListRovingTabindex(preferredBtn = null) {
+  const buttons = [...els.chatList.querySelectorAll('.chat-row-main')];
+  if (buttons.length === 0) return;
+  const active =
+    preferredBtn && buttons.includes(preferredBtn)
+      ? preferredBtn
+      : buttons.find((b) => b.getAttribute('aria-selected') === 'true') || buttons[0];
+  for (const b of buttons) {
+    b.tabIndex = b === active ? 0 : -1;
+  }
+}
+
+let chatListTypeahead = '';
+let chatListTypeaheadTimer = null;
+
+els.chatList.addEventListener('keydown', (ev) => {
+  const current = ev.target instanceof HTMLElement ? ev.target.closest('.chat-row-main') : null;
+  if (!current) return;
+  const buttons = [...els.chatList.querySelectorAll('.chat-row-main')];
+  if (buttons.length === 0) return;
+  const idx = buttons.indexOf(current);
+  if (idx < 0) return;
+
+  const moveFocus = (nextIdx) => {
+    const clamped = Math.max(0, Math.min(buttons.length - 1, nextIdx));
+    const target = buttons[clamped];
+    if (!target) return;
+    syncChatListRovingTabindex(target);
+    target.focus();
+    target.scrollIntoView({ block: 'nearest' });
+  };
+
+  if (ev.key === 'ArrowDown') {
+    ev.preventDefault();
+    moveFocus(idx + 1);
+  } else if (ev.key === 'ArrowUp') {
+    ev.preventDefault();
+    moveFocus(idx - 1);
+  } else if (ev.key === 'Home') {
+    ev.preventDefault();
+    moveFocus(0);
+  } else if (ev.key === 'End') {
+    ev.preventDefault();
+    moveFocus(buttons.length - 1);
+  } else if (ev.key === 'PageDown') {
+    ev.preventDefault();
+    moveFocus(idx + 8);
+  } else if (ev.key === 'PageUp') {
+    ev.preventDefault();
+    moveFocus(idx - 8);
+  } else if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key !== ' ') {
+    clearTimeout(chatListTypeaheadTimer);
+    chatListTypeahead += ev.key.toLowerCase();
+    chatListTypeaheadTimer = setTimeout(() => {
+      chatListTypeahead = '';
+    }, 650);
+    const start = (idx + 1) % buttons.length;
+    for (let offset = 0; offset < buttons.length; offset++) {
+      const candidate = buttons[(start + offset) % buttons.length];
+      const label = (candidate.querySelector('.chat-row-name')?.textContent || '').trim().toLowerCase();
+      if (label.startsWith(chatListTypeahead)) {
+        ev.preventDefault();
+        moveFocus((start + offset) % buttons.length);
+        break;
+      }
+    }
+  }
+});
+
+(els.chatListScroll || els.chatList)?.addEventListener(
+  'scroll',
+  () => {
+    workspaceMemory.recordSidebarScroll();
+  },
+  { passive: true },
+);
 
 let hoverPrefetchTimer = null;
 els.chatList.addEventListener('pointerover', (ev) => {
@@ -955,14 +1632,17 @@ function chatRowSignature(conv) {
 }
 
 function buildChatRowElement(conv, isActive) {
+  const row = document.createElement('div');
+  row.className = isActive ? 'chat-row active' : 'chat-row';
+  row.dataset.chatId = conv.chatId;
+  row.dataset.lastDirection = conv.lastMessageDirection || 'none';
+  row.dataset.unreadCount = String(Number(conv.unreadCount) || 0);
+
   const btn = document.createElement('button');
   btn.type = 'button';
-  btn.className = isActive ? 'chat-row active' : 'chat-row';
+  btn.className = 'chat-row-main';
   btn.setAttribute('role', 'option');
   btn.setAttribute('aria-selected', String(isActive));
-  btn.dataset.chatId = conv.chatId;
-  btn.dataset.lastDirection = conv.lastMessageDirection || 'none';
-  btn.dataset.unreadCount = String(Number(conv.unreadCount) || 0);
 
   const avatar = document.createElement('div');
   setAvatarElement(avatar, conv, false);
@@ -1012,15 +1692,15 @@ function buildChatRowElement(conv, isActive) {
   }
   if (conv.lastMessageDirection === 'outbound') {
     const stKind = conv.lastMessageStatus || 'pending';
-    btn.dataset.lastStatus = stKind;
+    row.dataset.lastStatus = stKind;
     const icon = makeStatusIcon(stKind);
     if (icon) meta.appendChild(icon);
   } else if (conv.lastMessageDirection === 'inbound') {
-    btn.dataset.lastStatus = 'inbound';
+    row.dataset.lastStatus = 'inbound';
     const icon = makeStatusIcon('inbound');
     if (icon) meta.appendChild(icon);
   } else {
-    btn.dataset.lastStatus = 'none';
+    row.dataset.lastStatus = 'none';
   }
   if (conv.unreadCount > 0) {
     const pill = document.createElement('span');
@@ -1033,8 +1713,9 @@ function buildChatRowElement(conv, isActive) {
   body.appendChild(top);
   body.appendChild(bottom);
   btn.appendChild(body);
-  chatActions.attachRowMenu(btn, conv);
-  return btn;
+  row.appendChild(btn);
+  chatActions.attachRowMenu(row, conv);
+  return row;
 }
 
 function updateActiveChatRowHighlight(prevChatId, nextChatId) {
@@ -1042,14 +1723,14 @@ function updateActiveChatRowHighlight(prevChatId, nextChatId) {
     const prev = chatRowCache.get(prevChatId);
     if (prev) {
       prev.btn.classList.remove('active');
-      prev.btn.setAttribute('aria-selected', 'false');
+      prev.btn.querySelector('.chat-row-main')?.setAttribute('aria-selected', 'false');
     }
   }
   if (nextChatId) {
     const next = chatRowCache.get(nextChatId);
     if (next) {
       next.btn.classList.add('active');
-      next.btn.setAttribute('aria-selected', 'true');
+      next.btn.querySelector('.chat-row-main')?.setAttribute('aria-selected', 'true');
     }
   }
 }
@@ -1082,7 +1763,7 @@ function renderChatList() {
     const cached = chatRowCache.get(conv.chatId);
     if (cached && cached.sig === sig) {
       cached.btn.classList.toggle('active', isActive);
-      cached.btn.setAttribute('aria-selected', String(isActive));
+      cached.btn.querySelector('.chat-row-main')?.setAttribute('aria-selected', String(isActive));
       desiredNodes[i] = cached.btn;
     } else {
       const btn = buildChatRowElement(conv, isActive);
@@ -1135,6 +1816,8 @@ function renderChatList() {
       }
     }
   }
+  syncChatListRovingTabindex();
+  workspaceMemory.hydrateSidebarOnce();
 
   updateDocumentTitle();
 }
@@ -1191,6 +1874,18 @@ function updateChatReadonlyState(conv) {
   }
   if (els.attachBtn) {
     els.attachBtn.disabled = ro;
+  }
+  if (els.pollBtn) {
+    els.pollBtn.disabled = ro;
+  }
+  if (els.emojiPickerBtn) {
+    els.emojiPickerBtn.disabled = ro;
+  }
+  if (els.voiceRecordBtn) {
+    els.voiceRecordBtn.disabled = ro;
+  }
+  if (els.composerMoreBtn) {
+    els.composerMoreBtn.disabled = ro;
   }
   if (els.dictateBtn) {
     els.dictateBtn.disabled = ro;
@@ -1359,7 +2054,7 @@ function messageRowSignature(chatId, msg, isGrouped, showSender) {
     ? `${msg.quote.id || ''}:${msg.quote.deleted ? 1 : 0}:${msg.quote.notFound ? 1 : 0}:${msg.quote.text || ''}`
     : '';
   const fileSig = msg.file
-    ? `${msg.file.type}:${msg.file.name || ''}:${msg.file.sizeInBytes || 0}:${msg.file.renderingType || ''}`
+    ? `${msg.file.type}:${msg.file.mediaType || ''}:${msg.file.name || ''}:${msg.file.sizeInBytes || 0}:${msg.file.renderingType || ''}`
     : '';
   const pollSig = msg.poll
     ? `${msg.poll.state}:${msg.poll.numberOfParticipants}:${msg.poll.choices.map((c) => `${c.choiceId}=${c.voteCount}:${c.votedByMe ? 1 : 0}`).join(',')}`
@@ -1415,7 +2110,7 @@ function buildMessageRowElement(chatId, msg, conv, isGrouped, createdAt, { defer
           els.mediaDialogImg.alt = title;
           if (!els.mediaDialog.open) {
             if (history.state?.view !== 'media') {
-              history.pushState({ view: 'media', chatId: state.activeChatId }, '', '#media');
+              history.pushState({ view: 'media', chatId: state.activeChatId, navSession: NAV_SESSION_ID }, '', '#media');
             }
             els.mediaDialog.showModal();
           }
@@ -1433,6 +2128,7 @@ function buildMessageRowElement(chatId, msg, conv, isGrouped, createdAt, { defer
             void refreshConversations();
           },
           showToast: (m, opts) => messageActions.showToast(m, opts),
+          confirmAction: (opts) => chatActions.openConfirm(opts),
         });
         if (pollEl) bubble.appendChild(pollEl);
       }
@@ -1526,7 +2222,16 @@ function buildMessageRowElement(chatId, msg, conv, isGrouped, createdAt, { defer
         dropBtn.setAttribute('aria-label', 'Verwerfen');
         dropBtn.textContent = '✕';
         dropBtn.disabled = Boolean(ob.sending);
-        dropBtn.addEventListener('click', () => localOutbox.remove(ob.idemKey));
+        dropBtn.addEventListener('click', () => {
+          chatActions.openConfirm({
+            title: 'Ausstehende Nachricht verwerfen',
+            desc: 'Diese noch nicht gesendete Nachricht wird dauerhaft entfernt.',
+            okLabel: 'Nachricht verwerfen',
+            onConfirm: () => {
+              localOutbox.remove(ob.idemKey);
+            },
+          });
+        });
         footer.appendChild(dropBtn);
       } else {
         const icon = makeStatusIcon(stKind);
@@ -1556,7 +2261,7 @@ function buildMessageRowElement(chatId, msg, conv, isGrouped, createdAt, { defer
   return row;
 }
 
-function renderMessages(chatId, { stickBottom = true } = {}) {
+function renderMessages(chatId, { stickBottom = true, preserveScroll = false } = {}) {
   const conv = state.conversations.find((c) => c.chatId === chatId);
   const serverMessages = messageHistory.getRendered(chatId);
   const outboxMessages = localOutbox.forChatAsMessages(chatId);
@@ -1701,10 +2406,12 @@ function renderMessages(chatId, { stickBottom = true } = {}) {
 
   updateHistoryTopIndicator(chatId);
 
-  if (stickBottom || wasNearBottom) {
+  if (!preserveScroll && (stickBottom || wasNearBottom)) {
     scrollToBottom();
   } else {
-    state.hasNewMessagesBelow = true;
+    if (!preserveScroll) {
+      state.hasNewMessagesBelow = true;
+    }
     updateScrollBottomButton();
   }
 }
@@ -1767,7 +2474,7 @@ function prependOlderMessagesToDom(chatId, batch, prevFirstMsg) {
       conv?.type === 'group' && prevFirstMsg.direction === 'inbound' && prevFirstMsg.sender?.name && !prevGrouped,
     );
     const prevKey = `msg:${prevFirstMsg.id}`;
-    const nextPrevSig = messageRowSignature(prevFirstMsg, prevGrouped, prevShowSender);
+    const nextPrevSig = messageRowSignature(chatId, prevFirstMsg, prevGrouped, prevShowSender);
     const cachedPrev = renderedMsgNodeCache.get(prevKey);
     if (cachedPrev && cachedPrev.sig !== nextPrevSig && cachedPrev.node.parentNode === scrollEl) {
       const rebuilt = buildMessageRowElement(chatId, prevFirstMsg, conv, prevGrouped, prevCreatedAt, {
@@ -1811,7 +2518,6 @@ function prependOlderMessagesToDom(chatId, batch, prevFirstMsg) {
     const msgKey = `msg:${msg.id}`;
     if (state.unreadDividerMsgId && String(msg.id) === String(state.unreadDividerMsgId)) {
       const divKey = `unread:${state.unreadDividerMsgId}`;
-      nextKeys.add(divKey);
       let cachedDiv = renderedMsgNodeCache.get(divKey);
       if (!cachedDiv) {
         const divEl = document.createElement('div');
@@ -1821,7 +2527,7 @@ function prependOlderMessagesToDom(chatId, batch, prevFirstMsg) {
         cachedDiv = { node: divEl, sig: divKey };
         renderedMsgNodeCache.set(divKey, cachedDiv);
       }
-      desiredNodes.push(cachedDiv.node);
+      frag.appendChild(cachedDiv.node);
     }
     const sig = messageRowSignature(chatId, msg, isGrouped, showSender);
     const row = buildMessageRowElement(chatId, msg, conv, isGrouped, createdAt, { deferRender: true });
@@ -1987,6 +2693,7 @@ function scheduleScrollCheck() {
     const chatId = state.activeChatId;
     if (!chatId || els.messagesScroll.dataset.renderedChatId !== chatId) return;
     updateScrollBottomButton();
+    if (isProgrammaticJumpActive) return;
     const el = els.messagesScroll;
     if (el.scrollHeight <= el.clientHeight) return;
     const triggerPx = Math.max(SCROLL_TOP_TRIGGER_MIN_PX, Math.round(el.clientHeight * SCROLL_TOP_TRIGGER_VIEWPORTS));
@@ -2053,7 +2760,7 @@ async function refreshConversations() {
   return convRefreshInFlight;
 }
 
-async function loadMessages(chatId, { stickBottom = true, gen, prefetchOlder = false } = {}) {
+async function loadMessages(chatId, { stickBottom = true, preserveScroll = false, gen, prefetchOlder = false } = {}) {
   const expectedGen = gen ?? state.fetchGen;
   const qs = new URLSearchParams({ limit: String(INITIAL_RENDER_COUNT) });
   const res = await apiFetch(`/v1/conversations/${encodeURIComponent(chatId)}/messages?${qs.toString()}`);
@@ -2069,7 +2776,7 @@ async function loadMessages(chatId, { stickBottom = true, gen, prefetchOlder = f
 
   // Discard stale fetch responses after rapid chat switch
   if (state.activeChatId !== chatId || expectedGen !== state.fetchGen) return;
-  renderMessages(chatId, { stickBottom });
+  renderMessages(chatId, { stickBottom, preserveScroll });
   if (prefetchOlder) {
     schedulePrefetchOlder(chatId, expectedGen);
   }
@@ -2086,9 +2793,14 @@ async function openConversation(chatId, { fromPopstate = false } = {}) {
   const switched = prevChatId !== chatId;
   if (switched) {
     if (prevChatId) {
-      state.draftsByChat.set(prevChatId, els.composerInput.value);
+      workspaceMemory.captureChatScroll(prevChatId);
+      const prevDraft = messageActions.isEditing()
+        ? (messageActions.getSavedDraft() ?? '')
+        : els.composerInput.value;
+      setDraft(prevChatId, prevDraft);
       messageHistory.trimRenderedToTail(prevChatId, INITIAL_RENDER_COUNT);
     }
+    clearChatError();
     // Staged attachments, link previews, message actions & emoji popovers never leak across chats
     cancelPendingHistoryTimers();
     state.hasNewMessagesBelow = false;
@@ -2115,10 +2827,20 @@ async function openConversation(chatId, { fromPopstate = false } = {}) {
   els.appView.classList.add('has-open-chat');
   if (!fromPopstate) {
     const hash = '#chat=' + encodeURIComponent(chatId);
-    if (prevChatId === null && history.state?.view !== 'chat') {
-      history.pushState({ view: 'chat', chatId }, '', hash);
+    if (pendingNavSync) {
+      pendingNavSync = { type: 'to-chat', chatId, stepsLeft: 6 };
+    } else if (history.state?.view === 'chat' && history.state?.navSession === NAV_SESSION_ID) {
+      history.replaceState(makeChatHistoryState(chatId), '', hash);
+      navLastDepth = 1;
+    } else if (history.state?.view === 'chat-info' || history.state?.view === 'media') {
+      pendingNavSync = { type: 'to-chat', chatId, stepsLeft: 6 };
+      history.back();
     } else {
-      history.replaceState({ view: 'chat', chatId }, '', hash);
+      if (history.state?.view !== 'list' || history.state?.navSession !== NAV_SESSION_ID || location.hash) {
+        history.replaceState(makeListHistoryState(), '', getListUrl());
+      }
+      history.pushState(makeChatHistoryState(chatId), '', hash);
+      navLastDepth = 1;
     }
   }
   renderChatHeader(conv);
@@ -2137,15 +2859,23 @@ async function openConversation(chatId, { fromPopstate = false } = {}) {
   }
 
   // Instant paint from RAM / IndexedDB warm cache before network round-trip completes
+  const savedScroll = workspaceMemory.getChatScroll(chatId);
+  const wantBottom = !savedScroll || savedScroll.atBottom !== false;
+  workspaceMemory.beginChatRestore();
+  workspaceMemory.setActiveChat(chatId);
+
   const cached = await messageHistory.hydrateChat(chatId, { initialWindowSize: INITIAL_RENDER_COUNT });
   if (state.activeChatId !== chatId || gen !== state.fetchGen) return;
   if (cached.length > 0) {
-    renderMessages(chatId, { stickBottom: true });
+    renderMessages(chatId, { stickBottom: wantBottom, preserveScroll: !wantBottom });
+    if (!wantBottom) workspaceMemory.restoreChatScroll(chatId);
   }
 
-  await loadMessages(chatId, { stickBottom: true, gen, prefetchOlder: true });
-  if (state.activeChatId === chatId) {
-    if (!isCoarsePointer()) {
+  await loadMessages(chatId, { stickBottom: wantBottom, preserveScroll: !wantBottom, gen, prefetchOlder: true });
+  if (state.activeChatId === chatId && gen === state.fetchGen) {
+    if (!wantBottom) workspaceMemory.restoreChatScroll(chatId);
+    workspaceMemory.finishChatRestore();
+    if (!isCoarsePointer() && (!fromPopstate || document.activeElement === document.body)) {
       els.composerInput.focus();
     }
     if (els.composerInput.value.length === 0) {
@@ -2159,9 +2889,15 @@ async function openConversation(chatId, { fromPopstate = false } = {}) {
 function closeConversation({ fromPopstate = false } = {}) {
   const prevChatId = state.activeChatId;
   if (prevChatId) {
-    state.draftsByChat.set(prevChatId, els.composerInput.value);
+    workspaceMemory.captureChatScroll(prevChatId);
+    const prevDraft = messageActions.isEditing()
+      ? (messageActions.getSavedDraft() ?? '')
+      : els.composerInput.value;
+    setDraft(prevChatId, prevDraft);
     messageHistory.trimRenderedToTail(prevChatId, INITIAL_RENDER_COUNT);
   }
+  workspaceMemory.setActiveChat(null);
+  clearChatError();
   cancelPendingHistoryTimers();
   state.hasNewMessagesBelow = false;
   state.unreadDividerMsgId = null;
@@ -2183,12 +2919,44 @@ function closeConversation({ fromPopstate = false } = {}) {
   els.scrollBottomBtn.hidden = true;
   els.appView.classList.remove('has-open-chat');
   updateActiveChatRowHighlight(prevChatId, null);
-  if (!fromPopstate && (history.state?.view === 'chat' || history.state?.view === 'media')) {
-    history.back();
+  if (!fromPopstate) {
+    const curView = history.state?.view;
+    if (
+      (curView === 'chat' && history.state?.navSession === NAV_SESSION_ID) ||
+      curView === 'media' ||
+      curView === 'chat-info'
+    ) {
+      pendingNavSync = { type: 'to-list', stepsLeft: 6 };
+      history.back();
+    } else if (curView !== 'list' || history.state?.navSession !== NAV_SESSION_ID || location.hash) {
+      history.replaceState(makeListHistoryState(), '', getListUrl());
+      navLastDepth = 0;
+    }
+  }
+  if (!isCoarsePointer() && prevChatId) {
+    const prevRowBtn = els.chatList.querySelector(`.chat-row[data-chat-id="${CSS.escape(prevChatId)}"] .chat-row-main`);
+    if (prevRowBtn instanceof HTMLElement) {
+      syncChatListRovingTabindex(prevRowBtn);
+      prevRowBtn.focus({ preventScroll: true });
+    }
   }
 }
 
 // ---------- Colon Emoji Autocomplete (:shortcode:) ----------
+function syncEmojiComboboxAria() {
+  if (!els.composerInput || !els.emojiPopover) return;
+  const menu = state.emojiMenu;
+  if (menu.open && menu.matches.length > 0 && els.emojiPopover.id) {
+    els.composerInput.setAttribute('aria-expanded', 'true');
+    els.composerInput.setAttribute('aria-controls', els.emojiPopover.id);
+    els.composerInput.setAttribute('aria-activedescendant', `emoji-opt-${menu.selectedIndex}`);
+  } else if (els.composerInput.getAttribute('aria-controls') === els.emojiPopover.id) {
+    els.composerInput.setAttribute('aria-expanded', 'false');
+    els.composerInput.removeAttribute('aria-controls');
+    els.composerInput.removeAttribute('aria-activedescendant');
+  }
+}
+
 function closeEmojiMenu() {
   state.emojiMenu.open = false;
   state.emojiMenu.matches = [];
@@ -2197,6 +2965,7 @@ function closeEmojiMenu() {
   state.emojiMenu.selectedIndex = 0;
   els.emojiPopover.hidden = true;
   els.emojiPopover.replaceChildren();
+  syncEmojiComboboxAria();
 }
 
 function searchEmojiShortcodes(query, limit = 8) {
@@ -2230,6 +2999,7 @@ function renderEmojiMenu() {
   if (!menu.open || menu.matches.length === 0) {
     els.emojiPopover.hidden = true;
     els.emojiPopover.replaceChildren();
+    syncEmojiComboboxAria();
     return;
   }
 
@@ -2237,6 +3007,8 @@ function renderEmojiMenu() {
   menu.matches.forEach(([code, emoji], idx) => {
     const btn = document.createElement('button');
     btn.type = 'button';
+    btn.id = `emoji-opt-${idx}`;
+    btn.tabIndex = -1;
     btn.className = 'emoji-option' + (idx === menu.selectedIndex ? ' active' : '');
     btn.setAttribute('role', 'option');
     btn.setAttribute('aria-selected', String(idx === menu.selectedIndex));
@@ -2251,8 +3023,10 @@ function renderEmojiMenu() {
 
     btn.appendChild(glyph);
     btn.appendChild(label);
-    btn.addEventListener('mousedown', (ev) => {
+    btn.addEventListener('pointerdown', (ev) => {
       ev.preventDefault();
+    });
+    btn.addEventListener('click', () => {
       applyEmojiSelection(idx);
     });
     frag.appendChild(btn);
@@ -2260,6 +3034,7 @@ function renderEmojiMenu() {
 
   els.emojiPopover.replaceChildren(frag);
   els.emojiPopover.hidden = false;
+  syncEmojiComboboxAria();
 }
 
 function replaceComposerRange(start, end, replacement) {
@@ -2953,13 +3728,35 @@ const IMAGE_EXT_MIME = {
   bmp: 'image/bmp',
 };
 
+const MEDIA_EXT_MIME = {
+  ...IMAGE_EXT_MIME,
+  mp3: 'audio/mpeg',
+  mpga: 'audio/mpeg',
+  mp2: 'audio/mpeg',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  wav: 'audio/wav',
+  wave: 'audio/wav',
+  ogg: 'audio/ogg',
+  oga: 'audio/ogg',
+  opus: 'audio/ogg',
+  flac: 'audio/flac',
+  weba: 'audio/webm',
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  webm: 'video/webm',
+  ogv: 'video/ogg',
+};
+
 function inferFileMediaType(file) {
-  if (file.type && file.type.trim().length > 0) return file.type.trim();
+  if (file.type && file.type.trim().length > 0 && file.type.trim() !== 'application/octet-stream') {
+    return file.type.trim();
+  }
   const name = typeof file.name === 'string' ? file.name : '';
   const dot = name.lastIndexOf('.');
   if (dot >= 0) {
     const ext = name.slice(dot + 1).toLowerCase();
-    if (IMAGE_EXT_MIME[ext]) return IMAGE_EXT_MIME[ext];
+    if (MEDIA_EXT_MIME[ext]) return MEDIA_EXT_MIME[ext];
   }
   return 'application/octet-stream';
 }
@@ -2986,7 +3783,7 @@ async function stageFileAttachment(fileOrFiles, { append = false } = {}) {
       break;
     }
     if (file.size === 0 || file.size > maxBytes) {
-      alert(`Datei "${file.name || 'Anhang'}" ist leer oder größer als 25 MB.`);
+      showChatError(`Datei „${file.name || 'Anhang'}“ ist leer oder größer als 25 MB — bitte kleinere Datei wählen.`);
       continue;
     }
     const mediaType = inferFileMediaType(file);
@@ -3216,9 +4013,10 @@ async function retryServerPendingMessage(chatId, messageId, btn) {
       const errData = await res.json().catch(() => ({}));
       btn.disabled = false;
       btn.textContent = origLabel;
-      alert(errData?.error?.message || `Erneutes Senden fehlgeschlagen (${res.status})`);
+      showChatError(errData?.error?.message || `Erneutes Senden fehlgeschlagen (${res.status}) — bitte erneut versuchen.`);
       return;
     }
+    clearChatError();
     const tasks = [refreshConversations()];
     if (state.activeChatId === chatId) {
       tasks.push(loadMessages(chatId, { stickBottom: isNearBottom(els.messagesScroll), gen: state.fetchGen }));
@@ -3227,7 +4025,7 @@ async function retryServerPendingMessage(chatId, messageId, btn) {
   } catch {
     btn.disabled = false;
     btn.textContent = origLabel;
-    alert('Server momentan nicht erreichbar — bitte gleich noch einmal versuchen.');
+    showChatError('Server momentan nicht erreichbar — Verbindung prüfen und gleich noch einmal versuchen.');
   }
 }
 
@@ -3285,7 +4083,8 @@ async function sendCurrentMessage() {
   }
   // Capture & clear composer immediately so switching chats mid-send never wipes the next chat's draft
   els.composerInput.value = '';
-  state.draftsByChat.delete(chatId);
+  setDraft(chatId, '');
+  clearChatError();
   clearPendingAttachment();
   clearPendingLinkPreview();
   state.dismissedLinkPreviewUrl = null;
@@ -3354,10 +4153,16 @@ async function sendCurrentMessage() {
         return;
       }
       const errData = await res.json().catch(() => ({}));
-      if (state.activeChatId === chatId && !els.composerInput.value && text) {
-        els.composerInput.value = text;
+      if (text) {
+        if (state.activeChatId === chatId && !els.composerInput.value) {
+          els.composerInput.value = text;
+          setDraft(chatId, text);
+          updateSendButtonState();
+        } else if (!state.draftsByChat.get(chatId)) {
+          setDraft(chatId, text);
+        }
       }
-      alert(errData?.error?.message || `Senden fehlgeschlagen (${res.status})`);
+      showChatError(errData?.error?.message || `Senden fehlgeschlagen (${res.status}) — Text wurde im Entwurf erhalten.`);
       return;
     }
     const tasks = [refreshConversations()];
@@ -3544,6 +4349,7 @@ function showLogin() {
   dictation.cancel();
   messageActions.resetForChatChange();
   state.draftsByChat.clear();
+  revokeInlineMediaBlobs();
   messageHistory.wipe();
   chatRowCache.clear();
   clearRenderedMsgCache();
@@ -3580,6 +4386,8 @@ function showLogin() {
   if (els.settingsDialog?.open) {
     els.settingsDialog.close();
   }
+  pendingNavSync = null;
+  navLastDepth = 0;
   if (location.hash) {
     history.replaceState(null, '', location.pathname || '/');
   }
@@ -3592,7 +4400,7 @@ function showLogin() {
   }
   els.appView.hidden = true;
   els.loginView.hidden = false;
-  if (!isCoarsePointer()) {
+  if (!isCoarsePointer() && (!document.activeElement || document.activeElement === document.body)) {
     els.tokenInput.focus();
   }
 }
@@ -3637,8 +4445,10 @@ async function enterApp(displayName) {
     state.activeTab = 'chats';
     syncArchiveHeader();
     renderChatList();
+    history.replaceState(makeListHistoryState(), '', getListUrl());
+    navLastDepth = 0;
   } else {
-    openChatFromHashIfPresent();
+    openInitialChatFromHash();
   }
   if (state.wordPredictEnabled) {
     wordPredict.seedFromConversations(state.conversations, apiFetch);
@@ -3666,13 +4476,11 @@ function renderDictationUi(snap) {
     els.dictateBtn.hidden = !isAvailable && !isActive;
     els.dictateBtn.dataset.phase = phase;
     els.dictateBtn.setAttribute('aria-pressed', phase === 'connecting' || phase === 'recording' ? 'true' : 'false');
-    els.dictateBtn.setAttribute('aria-label', isActive ? 'Diktat beenden' : 'Diktieren');
-    els.dictateBtn.title =
-      phase === 'recording'
-        ? 'Aufnahme beenden & übernehmen'
-        : phase === 'draining'
-          ? 'Finalisiere Text…'
-          : 'Spracheingabe starten';
+    els.dictateBtn.setAttribute('aria-label', 'Diktieren');
+    els.dictateBtn.title = 'Diktieren (Spracheingabe umschalten)';
+    if (phase === 'draining' && document.activeElement === els.dictateBtn) {
+      els.composerInput?.focus({ preventScroll: true });
+    }
     els.dictateBtn.disabled = phase === 'draining';
   }
 
@@ -3944,9 +4752,11 @@ els.dictationErrorClose?.addEventListener('click', () => {
 });
 
 let editingSttCatalogEntry = null;
+let sttFormInvoker = null;
 
-function openSttProviderForm(entry) {
+function openSttProviderForm(entry, invoker = null) {
   if (!els.dictationProviderForm || !entry) return;
+  sttFormInvoker = invoker || (document.activeElement instanceof HTMLElement ? document.activeElement : null);
   editingSttCatalogEntry = entry;
   els.dictationProviderForm.hidden = false;
   if (els.sttFormTitle) els.sttFormTitle.textContent = entry.label;
@@ -3982,12 +4792,19 @@ function openSttProviderForm(entry) {
     els.sttFormFeedback.classList.remove('is-error');
     els.sttFormFeedback.textContent = '';
   }
+  els.sttFormApiKey?.focus({ preventScroll: true });
 }
 
 function closeSttProviderForm() {
+  const prevId = editingSttCatalogEntry?.id || null;
   editingSttCatalogEntry = null;
   if (els.dictationProviderForm) els.dictationProviderForm.hidden = true;
   if (els.sttFormApiKey) els.sttFormApiKey.value = '';
+  const inv =
+    (prevId && els.dictationCatalogList?.querySelector(`[data-stt-edit-id="${CSS.escape(prevId)}"]`)) ||
+    sttFormInvoker;
+  sttFormInvoker = null;
+  if (inv instanceof HTMLElement && inv.isConnected) inv.focus({ preventScroll: true });
 }
 
 function renderDictationCatalog(status) {
@@ -4023,8 +4840,8 @@ function renderDictationCatalog(status) {
     btn.type = 'button';
     btn.className = 'stt-catalog-btn';
     btn.dataset.sttEditId = entry.id;
-    btn.textContent = entry.configured ? 'Bearbeiten' : 'Einrichten';
-    btn.addEventListener('click', () => openSttProviderForm(entry));
+    btn.textContent = 'Konfigurieren…';
+    btn.addEventListener('click', () => openSttProviderForm(entry, btn));
 
     right.append(pill, btn);
     row.append(meta, right);
@@ -4083,22 +4900,30 @@ els.dictationProviderForm?.addEventListener('submit', async (ev) => {
   }
 });
 
-els.sttFormRemove?.addEventListener('click', async () => {
+els.sttFormRemove?.addEventListener('click', () => {
   if (!editingSttCatalogEntry) return;
   const entry = editingSttCatalogEntry;
-  if (els.sttFormRemove) els.sttFormRemove.disabled = true;
-  try {
-    const res = await apiFetch(`/v1/dictation/providers/${encodeURIComponent(entry.id)}`, {
-      method: 'DELETE',
-    });
-    if (res.ok) {
-      await dictation.refreshStatus(apiFetch);
-      closeSttProviderForm();
-      messageActions.showToast(`${entry.label} entfernt`);
-    }
-  } finally {
-    if (els.sttFormRemove) els.sttFormRemove.disabled = false;
-  }
+  chatActions.openConfirm({
+    title: 'Anbieter entfernen',
+    desc: `Gespeicherten API-Schlüssel und Konfiguration für ${entry.label} vom Server löschen?`,
+    okLabel: 'Anbieter entfernen',
+    onConfirm: async () => {
+      if (els.sttFormRemove) els.sttFormRemove.disabled = true;
+      try {
+        const res = await apiFetch(`/v1/dictation/providers/${encodeURIComponent(entry.id)}`, {
+          method: 'DELETE',
+        });
+        if (!res.ok) {
+          return { error: `${entry.label} konnte nicht entfernt werden (${res.status}).` };
+        }
+        await dictation.refreshStatus(apiFetch);
+        closeSttProviderForm();
+        messageActions.showToast(`${entry.label} entfernt`);
+      } finally {
+        if (els.sttFormRemove) els.sttFormRemove.disabled = false;
+      }
+    },
+  });
 });
 
 els.dictationProviderSelect?.addEventListener('change', () => {
@@ -4302,34 +5127,66 @@ els.bootLoginBtn?.addEventListener('click', () => {
   sessionBoot.escapeToLogin();
 });
 
-els.logoutBtn.addEventListener('click', async () => {
-  if (els.settingsDialog?.open) {
-    els.settingsDialog.close();
+els.logoutBtn.addEventListener('click', () => {
+  const performLogout = async () => {
+    if (els.settingsDialog?.open) {
+      els.settingsDialog.close();
+    }
+    navigator.serviceWorker?.controller?.postMessage({ type: 'CLEAR_CACHE' });
+    wordPredict.wipe();
+    revokeInlineMediaBlobs();
+    messageHistory.wipe();
+    localOutbox.clearAll();
+    clearAllDrafts();
+    workspaceMemory.clearAll();
+    await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => undefined);
+    showLogin();
+  };
+  if (document.getElementById('chat-confirm-dialog')) {
+    chatActions.openConfirm({
+      title: 'Abmelden',
+      desc: 'Aktuelle Sitzung beenden und lokale Zwischenspeicher (inkl. ungesendeter Entwürfe) auf diesem Gerät leeren?',
+      okLabel: 'Abmelden',
+      onConfirm: performLogout,
+    });
+  } else {
+    void performLogout();
   }
-  navigator.serviceWorker?.controller?.postMessage({ type: 'CLEAR_CACHE' });
-  wordPredict.wipe();
-  messageHistory.wipe();
-  localOutbox.clearAll();
-  await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => undefined);
-  showLogin();
 });
 
-els.tabChats.addEventListener('click', () => {
-  state.activeTab = 'chats';
-  els.tabChats.classList.add('active');
-  els.tabChats.setAttribute('aria-selected', 'true');
-  els.tabContacts.classList.remove('active');
-  els.tabContacts.setAttribute('aria-selected', 'false');
+function setSidebarTab(tab, { focus = false } = {}) {
+  const isContacts = tab === 'contacts';
+  state.activeTab = isContacts ? 'contacts' : 'chats';
+  workspaceMemory.setActiveTab(state.activeTab);
+  els.tabChats.classList.toggle('active', !isContacts);
+  els.tabChats.setAttribute('aria-selected', String(!isContacts));
+  els.tabChats.tabIndex = isContacts ? -1 : 0;
+  els.tabContacts.classList.toggle('active', isContacts);
+  els.tabContacts.setAttribute('aria-selected', String(isContacts));
+  els.tabContacts.tabIndex = isContacts ? 0 : -1;
   renderChatList();
-});
+  if (focus) {
+    (isContacts ? els.tabContacts : els.tabChats).focus({ preventScroll: true });
+  }
+}
 
-els.tabContacts.addEventListener('click', () => {
-  state.activeTab = 'contacts';
-  els.tabContacts.classList.add('active');
-  els.tabContacts.setAttribute('aria-selected', 'true');
-  els.tabChats.classList.remove('active');
-  els.tabChats.setAttribute('aria-selected', 'false');
-  renderChatList();
+els.tabChats.tabIndex = state.activeTab === 'chats' ? 0 : -1;
+els.tabContacts.tabIndex = state.activeTab === 'contacts' ? 0 : -1;
+els.tabChats.classList.toggle('active', state.activeTab === 'chats');
+els.tabChats.setAttribute('aria-selected', String(state.activeTab === 'chats'));
+els.tabContacts.classList.toggle('active', state.activeTab === 'contacts');
+els.tabContacts.setAttribute('aria-selected', String(state.activeTab === 'contacts'));
+
+els.tabChats.addEventListener('click', () => setSidebarTab('chats'));
+els.tabContacts.addEventListener('click', () => setSidebarTab('contacts'));
+
+els.sidebarTabBar?.addEventListener('keydown', (ev) => {
+  if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft' || ev.key === 'Home' || ev.key === 'End') {
+    ev.preventDefault();
+    if (ev.key === 'Home') setSidebarTab('chats', { focus: true });
+    else if (ev.key === 'End') setSidebarTab('contacts', { focus: true });
+    else setSidebarTab(state.activeTab === 'chats' ? 'contacts' : 'chats', { focus: true });
+  }
 });
 
 els.archiveFooterBtn?.addEventListener('click', () => {
@@ -4363,22 +5220,32 @@ els.searchToggle?.addEventListener('click', () => {
   els.searchBox.hidden = !willShow;
   if (willShow) {
     els.searchInput.focus();
+    els.searchInput.select();
   } else {
     els.searchInput.value = '';
     state.searchQuery = '';
+    const restored = workspaceMemory.setSearchOverlay(false);
     fullTextSearch.clear();
     renderChatList();
+    const scroller = els.chatListScroll || els.chatList;
+    if (restored && scroller) scroller.scrollTop = restored.scrollTop;
   }
 });
 
 let searchRenderRaf = 0;
 els.searchInput.addEventListener('input', () => {
-  state.searchQuery = els.searchInput.value;
+  const nextQ = els.searchInput.value;
+  const restored = workspaceMemory.setSearchOverlay(nextQ.trim().length > 0);
+  state.searchQuery = nextQ;
   fullTextSearch.schedule(state.searchQuery);
   if (searchRenderRaf) return;
   searchRenderRaf = requestAnimationFrame(() => {
     searchRenderRaf = 0;
     renderChatList();
+    if (restored) {
+      const scroller = els.chatListScroll || els.chatList;
+      if (scroller) scroller.scrollTop = restored.scrollTop;
+    }
   });
 });
 
@@ -4387,24 +5254,56 @@ els.searchInput.addEventListener('keydown', (ev) => {
     ev.preventDefault();
     els.searchInput.value = '';
     state.searchQuery = '';
+    const restored = workspaceMemory.setSearchOverlay(false);
     if (els.searchBox.dataset.alwaysVisible !== 'true') {
       els.searchBox.hidden = true;
     }
     fullTextSearch.clear();
     renderChatList();
-    els.searchInput.blur();
+    const scroller = els.chatListScroll || els.chatList;
+    if (restored && scroller) scroller.scrollTop = restored.scrollTop;
+    if (els.searchToggle && !els.searchToggle.hidden) {
+      els.searchToggle.focus({ preventScroll: true });
+    } else {
+      const activeRow = els.chatList.querySelector('.chat-row-main[tabindex="0"]') || els.chatList.querySelector('.chat-row-main');
+      if (activeRow instanceof HTMLElement) activeRow.focus({ preventScroll: true });
+    }
   }
 });
 
 els.backBtn.addEventListener('click', () => closeConversation());
 
-els.messagesScroll.addEventListener('scroll', scheduleScrollCheck, { passive: true });
+els.messagesScroll.addEventListener(
+  'scroll',
+  () => {
+    scheduleScrollCheck();
+    if (state.activeChatId) {
+      workspaceMemory.captureChatScroll(state.activeChatId);
+    }
+  },
+  { passive: true },
+);
+
+// Ensure mutually exclusive inline playback: starting any audio/video pauses other active players
+els.messagesScroll.addEventListener(
+  'play',
+  (ev) => {
+    const active = ev.target;
+    if (!(active instanceof HTMLMediaElement)) return;
+    for (const media of els.messagesScroll.querySelectorAll('audio, video')) {
+      if (media !== active && !media.paused) {
+        media.pause();
+      }
+    }
+  },
+  { capture: true },
+);
 
 els.scrollBottomBtn.addEventListener('click', () => scrollToBottom({ trim: true }));
 
 els.composerInput.addEventListener('input', (ev) => {
-  if (state.activeChatId) {
-    state.draftsByChat.set(state.activeChatId, els.composerInput.value);
+  if (state.activeChatId && !messageActions.isEditing()) {
+    setDraft(state.activeChatId, els.composerInput.value);
   }
   updateSendButtonState();
   const val = els.composerInput.value;
@@ -4460,7 +5359,7 @@ els.composerInput.addEventListener('blur', () => {
   wordPredict.clear();
 });
 
-// IME-safe Enter-to-submit (modern-web-guidance: ime-safe-enter-submit) + Emoji menu + Esc cancels attachment
+// IME-safe Enter-to-submit + Emoji menu + Esc cancels attachment
 els.composerInput.addEventListener('keydown', (ev) => {
   if (mentionAutocomplete.isOpen() && mentionAutocomplete.handleKeydown(ev)) {
     return;
@@ -4750,7 +5649,7 @@ els.composerForm.addEventListener('submit', (ev) => {
   void sendCurrentMessage();
 });
 
-// Accessible copy buttons via Invoker Commands + fallback (modern-web-guidance: copy-button)
+// Accessible copy buttons via Invoker Commands + fallback
 const copyButtonTimers = new WeakMap();
 let lastCopyAnnouncement = '';
 
@@ -5023,7 +5922,10 @@ function renderChatInfoDialogBody(details, { loading = false, error = null } = {
       const firstField = els.chatInfoBody?.querySelector(
         isGroup ? '#chat-info-group-name-input' : '#chat-info-first-input',
       );
-      if (firstField instanceof HTMLElement) {
+      if (firstField instanceof HTMLInputElement) {
+        firstField.focus();
+        if (firstField.value) firstField.select();
+      } else if (firstField instanceof HTMLElement) {
         firstField.focus();
       }
     });
@@ -5097,7 +5999,7 @@ function renderChatInfoDialogBody(details, { loading = false, error = null } = {
     saveBtn.type = 'submit';
     saveBtn.className = 'info-btn-primary';
     saveBtn.textContent = 'Speichern';
-    actions.append(cancelBtn, saveBtn);
+    actions.append(saveBtn, cancelBtn);
 
     if (!isGroup) {
       const draft = deriveContactNameDraft(details);
@@ -5155,6 +6057,7 @@ function renderChatInfoDialogBody(details, { loading = false, error = null } = {
       form.appendChild(actions);
       form.addEventListener('submit', async (ev) => {
         ev.preventDefault();
+        setChatInfoError('');
         saveBtn.disabled = true;
         try {
           const res = await apiFetch(`/v1/conversations/${encodeURIComponent(details.chatId)}/contact`, {
@@ -5166,7 +6069,7 @@ function renderChatInfoDialogBody(details, { loading = false, error = null } = {
             }),
           });
           if (!res.ok) {
-            messageActions.showToast('Speichern fehlgeschlagen');
+            setChatInfoError('Kontakt konnte nicht gespeichert werden — bitte erneut versuchen.');
             return;
           }
           state.chatInfoEditing = false;
@@ -5176,6 +6079,8 @@ function renderChatInfoDialogBody(details, { loading = false, error = null } = {
           if (els.chatInfoDialog?.open && state.chatInfoChatId === details.chatId) {
             await loadChatInfoDetails(details.chatId, { force: true });
           }
+        } catch {
+          setChatInfoError('Server nicht erreichbar — Kontakt wurde nicht gespeichert.');
         } finally {
           saveBtn.disabled = false;
         }
@@ -5196,7 +6101,11 @@ function renderChatInfoDialogBody(details, { loading = false, error = null } = {
       nameInput.required = true;
       nameInput.enterKeyHint = 'done';
       nameInput.value = details.displayName || '';
-      nameInput.addEventListener('input', markDirty);
+      nameInput.addEventListener('input', () => {
+        setChatInfoError('');
+        nameInput.setAttribute('aria-invalid', 'false');
+        markDirty();
+      });
       nameWrap.append(nameLbl, nameInput);
 
       form.append(nameWrap, actions);
@@ -5204,9 +6113,12 @@ function renderChatInfoDialogBody(details, { loading = false, error = null } = {
         ev.preventDefault();
         const nextName = nameInput.value.trim();
         if (!nextName) {
+          setChatInfoError('Bitte gib einen Gruppennamen ein.');
+          nameInput.setAttribute('aria-invalid', 'true');
           nameInput.focus();
           return;
         }
+        setChatInfoError('');
         saveBtn.disabled = true;
         try {
           const res = await apiFetch(`/v1/conversations/${encodeURIComponent(details.chatId)}/group`, {
@@ -5215,7 +6127,7 @@ function renderChatInfoDialogBody(details, { loading = false, error = null } = {
             body: JSON.stringify({ name: nextName }),
           });
           if (!res.ok) {
-            messageActions.showToast('Umbenennen fehlgeschlagen');
+            setChatInfoError('Gruppe konnte nicht umbenannt werden — bitte erneut versuchen.');
             return;
           }
           state.chatInfoEditing = false;
@@ -5225,6 +6137,8 @@ function renderChatInfoDialogBody(details, { loading = false, error = null } = {
           if (els.chatInfoDialog?.open && state.chatInfoChatId === details.chatId) {
             await loadChatInfoDetails(details.chatId, { force: true });
           }
+        } catch {
+          setChatInfoError('Server nicht erreichbar — Gruppenname wurde nicht gespeichert.');
         } finally {
           saveBtn.disabled = false;
         }
@@ -5355,19 +6269,28 @@ function renderChatInfoDialogBody(details, { loading = false, error = null } = {
       const blockBtn = document.createElement('button');
       blockBtn.id = 'chat-info-block-btn';
       blockBtn.type = 'button';
-      blockBtn.className = isBlocked ? 'info-action-btn' : 'info-action-btn info-action-btn-danger';
-      blockBtn.textContent = isBlocked ? 'Blockierung aufheben' : 'Kontakt blockieren';
-      blockBtn.addEventListener('click', async () => {
+      blockBtn.setAttribute('role', 'switch');
+      blockBtn.setAttribute('aria-checked', String(isBlocked));
+      blockBtn.className = isBlocked ? 'info-action-btn info-action-btn-switch is-checked' : 'info-action-btn info-action-btn-switch info-action-btn-danger';
+      const blockLabel = document.createElement('span');
+      blockLabel.textContent = 'Kontakt blockieren';
+      const blockState = document.createElement('span');
+      blockState.className = 'info-switch-state';
+      blockState.textContent = isBlocked ? 'Aktiv' : 'Aus';
+      blockBtn.append(blockLabel, blockState);
+
+      const applyBlockState = async (targetBlocked) => {
+        setChatInfoError('');
         blockBtn.disabled = true;
         try {
           const curRes = await apiFetch('/v1/threema-settings');
           if (!curRes.ok) {
-            messageActions.showToast('Privatsphäre-Einstellungen nicht verfügbar');
+            setChatInfoError('Privatsphäre-Einstellungen sind momentan nicht verfügbar.');
             return;
           }
           const cur = await curRes.json();
           const list = new Set(Array.isArray(cur.blockedIdentities) ? cur.blockedIdentities : []);
-          const willBlock = !list.has(details.identity);
+          const willBlock = typeof targetBlocked === 'boolean' ? targetBlocked : !list.has(details.identity);
           if (willBlock) list.add(details.identity);
           else list.delete(details.identity);
           const upd = await apiFetch('/v1/threema-settings', {
@@ -5376,13 +6299,18 @@ function renderChatInfoDialogBody(details, { loading = false, error = null } = {
             body: JSON.stringify({ blockedIdentities: Array.from(list) }),
           });
           if (!upd.ok) {
-            messageActions.showToast('Blockierstatus konnte nicht geändert werden');
+            setChatInfoError('Blockierstatus konnte nicht geändert werden — bitte erneut versuchen.');
             return;
           }
           const updatedDetails = { ...details, isBlocked: willBlock };
           state.chatDetailsCache.set(details.chatId, updatedDetails);
-          messageActions.showToast(willBlock ? `${details.identity} blockiert` : `${details.identity} entblockt`);
+          messageActions.showToast(willBlock ? `${details.identity} blockiert` : `${details.identity} entblockt`, {
+            actionLabel: 'Rückgängig',
+            durationMs: 5000,
+            onAction: () => void applyBlockState(!willBlock),
+          });
           renderChatInfoDialogBody(updatedDetails, { loading: false });
+          document.getElementById('chat-info-block-btn')?.focus({ preventScroll: true });
           await refreshConversations();
           if (els.chatInfoDialog?.open && state.chatInfoChatId === details.chatId) {
             void loadChatInfoDetails(details.chatId, { force: true });
@@ -5390,7 +6318,9 @@ function renderChatInfoDialogBody(details, { loading = false, error = null } = {
         } finally {
           blockBtn.disabled = false;
         }
-      });
+      };
+
+      blockBtn.addEventListener('click', () => void applyBlockState());
       actionsWrap.appendChild(blockBtn);
       frag.appendChild(actionsWrap);
     }
@@ -5525,29 +6455,36 @@ function renderChatInfoDialogBody(details, { loading = false, error = null } = {
       leaveBtn.type = 'button';
       leaveBtn.className = 'info-action-btn info-action-btn-danger';
       leaveBtn.textContent = 'Gruppe verlassen';
-      leaveBtn.addEventListener('click', async () => {
-        leaveBtn.disabled = true;
-        try {
-          const res = await apiFetch(`/v1/conversations/${encodeURIComponent(details.chatId)}/group/leave`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ deleteAfter: false }),
-          });
-          if (!res.ok) {
-            const err = await res.json().catch(() => ({}));
-            messageActions.showToast(err?.error?.message || 'Gruppe konnte nicht verlassen werden');
-            return;
-          }
-          state.chatInfoEditing = false;
-          state.chatDetailsCache.delete(details.chatId);
-          messageActions.showToast('Gruppe verlassen');
-          await refreshConversations();
-          if (els.chatInfoDialog?.open && state.chatInfoChatId === details.chatId) {
-            await loadChatInfoDetails(details.chatId, { force: true });
-          }
-        } finally {
-          leaveBtn.disabled = false;
-        }
+      leaveBtn.addEventListener('click', () => {
+        chatActions.openConfirm({
+          title: 'Gruppe verlassen',
+          desc: `Möchtest du „${details.displayName || 'diese Gruppe'}“ wirklich verlassen? Du kannst danach keine Nachrichten mehr senden.`,
+          okLabel: 'Gruppe verlassen',
+          onConfirm: async () => {
+            setChatInfoError('');
+            leaveBtn.disabled = true;
+            try {
+              const res = await apiFetch(`/v1/conversations/${encodeURIComponent(details.chatId)}/group/leave`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ deleteAfter: false }),
+              });
+              if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                return { error: err?.error?.message || 'Gruppe konnte nicht verlassen werden.' };
+              }
+              state.chatInfoEditing = false;
+              state.chatDetailsCache.delete(details.chatId);
+              messageActions.showToast('Gruppe verlassen');
+              await refreshConversations();
+              if (els.chatInfoDialog?.open && state.chatInfoChatId === details.chatId) {
+                await loadChatInfoDetails(details.chatId, { force: true });
+              }
+            } finally {
+              leaveBtn.disabled = false;
+            }
+          },
+        });
       });
       actionsWrap.appendChild(leaveBtn);
 
@@ -5557,29 +6494,36 @@ function renderChatInfoDialogBody(details, { loading = false, error = null } = {
         disbandBtn.type = 'button';
         disbandBtn.className = 'info-action-btn info-action-btn-danger';
         disbandBtn.textContent = 'Gruppe auflösen';
-        disbandBtn.addEventListener('click', async () => {
-          disbandBtn.disabled = true;
-          try {
-            const res = await apiFetch(`/v1/conversations/${encodeURIComponent(details.chatId)}/group/disband`, {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ deleteAfter: false }),
-            });
-            if (!res.ok) {
-              const err = await res.json().catch(() => ({}));
-              messageActions.showToast(err?.error?.message || 'Gruppe konnte nicht aufgelöst werden');
-              return;
-            }
-            state.chatInfoEditing = false;
-            state.chatDetailsCache.delete(details.chatId);
-            messageActions.showToast('Gruppe aufgelöst');
-            await refreshConversations();
-            if (els.chatInfoDialog?.open && state.chatInfoChatId === details.chatId) {
-              await loadChatInfoDetails(details.chatId, { force: true });
-            }
-          } finally {
-            disbandBtn.disabled = false;
-          }
+        disbandBtn.addEventListener('click', () => {
+          chatActions.openConfirm({
+            title: 'Gruppe auflösen',
+            desc: `„${details.displayName || 'Diese Gruppe'}“ wird für alle Mitglieder unwiderruflich aufgelöst.`,
+            okLabel: 'Gruppe auflösen',
+            onConfirm: async () => {
+              setChatInfoError('');
+              disbandBtn.disabled = true;
+              try {
+                const res = await apiFetch(`/v1/conversations/${encodeURIComponent(details.chatId)}/group/disband`, {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ deleteAfter: false }),
+                });
+                if (!res.ok) {
+                  const err = await res.json().catch(() => ({}));
+                  return { error: err?.error?.message || 'Gruppe konnte nicht aufgelöst werden.' };
+                }
+                state.chatInfoEditing = false;
+                state.chatDetailsCache.delete(details.chatId);
+                messageActions.showToast('Gruppe aufgelöst');
+                await refreshConversations();
+                if (els.chatInfoDialog?.open && state.chatInfoChatId === details.chatId) {
+                  await loadChatInfoDetails(details.chatId, { force: true });
+                }
+              } finally {
+                disbandBtn.disabled = false;
+              }
+            },
+          });
         });
         actionsWrap.appendChild(disbandBtn);
       }
@@ -5589,26 +6533,34 @@ function renderChatInfoDialogBody(details, { loading = false, error = null } = {
       delBtn.type = 'button';
       delBtn.className = 'info-action-btn info-action-btn-danger';
       delBtn.textContent = 'Gruppe entfernen';
-      delBtn.addEventListener('click', async () => {
-        delBtn.disabled = true;
-        try {
-          const res = await apiFetch(`/v1/conversations/${encodeURIComponent(details.chatId)}/group`, {
-            method: 'DELETE',
-          });
-          if (!res.ok) {
-            const err = await res.json().catch(() => ({}));
-            messageActions.showToast(err?.error?.message || 'Gruppe konnte nicht entfernt werden');
-            return;
-          }
-          state.chatInfoEditing = false;
-          state.chatDetailsCache.delete(details.chatId);
-          messageActions.showToast('Gruppe entfernt');
-          els.chatInfoDialog?.close();
-          closeConversation();
-          await refreshConversations();
-        } finally {
-          delBtn.disabled = false;
-        }
+      delBtn.addEventListener('click', () => {
+        chatActions.openConfirm({
+          title: 'Gruppe entfernen',
+          desc: `„${details.displayName || 'Diese Gruppe'}“ und den lokalen Verlauf dauerhaft entfernen?`,
+          okLabel: 'Gruppe entfernen',
+          onConfirm: async () => {
+            setChatInfoError('');
+            delBtn.disabled = true;
+            try {
+              const res = await apiFetch(`/v1/conversations/${encodeURIComponent(details.chatId)}/group`, {
+                method: 'DELETE',
+              });
+              if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                return { error: err?.error?.message || 'Gruppe konnte nicht entfernt werden.' };
+              }
+              state.chatInfoEditing = false;
+              state.chatDetailsCache.delete(details.chatId);
+              messageActions.showToast('Gruppe entfernt');
+              suppressChatInfoHistoryPop = true;
+              els.chatInfoDialog?.close();
+              closeConversation();
+              await refreshConversations();
+            } finally {
+              delBtn.disabled = false;
+            }
+          },
+        });
       });
       actionsWrap.appendChild(delBtn);
     }
@@ -5669,9 +6621,10 @@ function openChatInfoDialog(chatId) {
   state.chatInfoChatId = chatId;
   state.chatInfoEditing = false;
   state.chatInfoNavigatingToMember = false;
+  setChatInfoError('');
   if (!els.chatInfoDialog.open) {
     if (history.state?.view !== 'chat-info') {
-      history.pushState({ view: 'chat-info', chatId }, '', '#info=' + encodeURIComponent(chatId));
+      history.pushState({ view: 'chat-info', chatId, navSession: NAV_SESSION_ID }, '', '#info=' + encodeURIComponent(chatId));
     }
     els.chatInfoDialog.showModal();
   }
@@ -5685,25 +6638,42 @@ els.chatHeaderInfoBtn?.addEventListener('click', () => {
 });
 
 els.chatInfoClose?.addEventListener('click', () => els.chatInfoDialog?.close());
+els.chatInfoDialog?.addEventListener('cancel', (ev) => {
+  if (state.chatInfoEditing) {
+    ev.preventDefault();
+    state.chatInfoEditing = false;
+    const latest = state.chatInfoChatId
+      ? state.chatDetailsCache.get(state.chatInfoChatId) || state.conversations.find((c) => c.chatId === state.chatInfoChatId)
+      : null;
+    if (latest) {
+      renderChatInfoDialogBody(latest, { loading: false });
+      document.getElementById('chat-info-edit-btn')?.focus({ preventScroll: true });
+    }
+  }
+});
 els.chatInfoDialog?.addEventListener('close', () => {
   els.chatInfoDialog.returnValue = '';
   const navigating = state.chatInfoNavigatingToMember;
+  const suppressPop = suppressChatInfoHistoryPop;
+  suppressChatInfoHistoryPop = false;
   state.chatInfoNavigatingToMember = false;
   state.chatInfoEditing = false;
   state.chatInfoChatId = null;
-  if (!navigating && history.state?.view === 'chat-info') {
+  if (!navigating && !suppressPop && history.state?.view === 'chat-info') {
     history.back();
   }
 });
 
 els.mediaDialogClose.addEventListener('click', () => els.mediaDialog.close());
 els.mediaDialog.addEventListener('close', () => {
-  if (history.state?.view === 'media') {
+  const suppressPop = suppressMediaHistoryPop;
+  suppressMediaHistoryPop = false;
+  if (!suppressPop && history.state?.view === 'media') {
     history.back();
   }
 });
 
-// Fallback for browsers without <dialog closedby="any"> (modern-web-guidance: dialog)
+// Fallback for browsers without <dialog closedby="any">
 if (!('closedBy' in HTMLDialogElement.prototype)) {
   const outside = (e, dialog) => {
     const r = dialog.getBoundingClientRect();
@@ -5722,33 +6692,162 @@ if (!('closedBy' in HTMLDialogElement.prototype)) {
   }
 }
 
-// Android / browser Back navigation stays in sync with Settings, Chat Info, Media lightbox, and active chat
-window.addEventListener('popstate', (ev) => {
+function handleExternalChatHash(hashChatId) {
+  if (!state.authenticated || !hashChatId) return false;
+  if (!state.conversations.some((c) => c.chatId === hashChatId)) return false;
+
+  let closedModalEntries = 0;
   if (els.settingsDialog?.open) {
-    settingsNav.handlePopstate(ev.state);
+    closedModalEntries += settingsNav?.closeWithoutHistoryPop?.() ?? 1;
+  }
+  if (els.chatInfoDialog?.open) {
+    suppressChatInfoHistoryPop = true;
+    els.chatInfoDialog.close();
+    closedModalEntries += 1;
+  }
+  if (els.starredDialog?.open) {
+    els.starredDialog.close();
+  }
+  if (els.mediaDialog.open) {
+    suppressMediaHistoryPop = true;
+    els.mediaDialog.close();
+    closedModalEntries += 1;
+  }
+
+  const hadChatOrOverlay = state.activeChatId !== null || closedModalEntries > 0 || navLastDepth > 0;
+  void openConversation(hashChatId, { fromPopstate: true });
+
+  if (hadChatOrOverlay) {
+    pendingNavSync = { type: 'to-chat', chatId: hashChatId, stepsLeft: 6 };
+    history.back();
+  } else {
+    history.replaceState(makeChatHistoryState(hashChatId), '', '#chat=' + encodeURIComponent(hashChatId));
+    navLastDepth = 1;
+  }
+  return true;
+}
+
+// Android / browser Back navigation stays in sync with Settings, Chat Info, Media lightbox, and active chat.
+// Back from any open chat ALWAYS returns to the chat list (menu), never to a previously visited chat.
+window.addEventListener('popstate', (ev) => {
+  const st = ev.state;
+
+  if (pendingNavSync) {
+    const sync = pendingNavSync;
+    if (sync.type === 'to-list') {
+      if (st?.view === 'list' && st?.navSession === NAV_SESSION_ID) {
+        pendingNavSync = null;
+        navLastDepth = 0;
+        if (state.activeChatId !== null) {
+          closeConversation({ fromPopstate: true });
+        }
+        return;
+      }
+      if (
+        sync.stepsLeft > 1 &&
+        st?.navSession === NAV_SESSION_ID &&
+        (st?.view === 'chat' || st?.view === 'chat-info' || st?.view === 'media' || st?.view === 'settings')
+      ) {
+        sync.stepsLeft -= 1;
+        history.back();
+        return;
+      }
+      pendingNavSync = null;
+      navLastDepth = 0;
+      if (state.activeChatId !== null) {
+        closeConversation({ fromPopstate: true });
+      }
+      history.replaceState(makeListHistoryState(), '', getListUrl());
+      return;
+    }
+
+    if (sync.type === 'to-chat') {
+      const targetChatId = sync.chatId;
+      if (st?.view === 'chat' && st?.navSession === NAV_SESSION_ID) {
+        pendingNavSync = null;
+        history.replaceState(makeChatHistoryState(targetChatId), '', '#chat=' + encodeURIComponent(targetChatId));
+        navLastDepth = 1;
+        return;
+      }
+      if (st?.view === 'list' && st?.navSession === NAV_SESSION_ID) {
+        pendingNavSync = null;
+        history.pushState(makeChatHistoryState(targetChatId), '', '#chat=' + encodeURIComponent(targetChatId));
+        navLastDepth = 1;
+        return;
+      }
+      if (
+        sync.stepsLeft > 1 &&
+        (st?.view === 'chat-info' || st?.view === 'media' || st?.view === 'settings')
+      ) {
+        sync.stepsLeft -= 1;
+        history.back();
+        return;
+      }
+      pendingNavSync = null;
+      history.replaceState(makeListHistoryState(), '', getListUrl());
+      history.pushState(makeChatHistoryState(targetChatId), '', '#chat=' + encodeURIComponent(targetChatId));
+      navLastDepth = 1;
+      return;
+    }
+  }
+
+  if (st === null) {
+    const hashChatId = parseChatIdFromHash();
+    if (hashChatId && handleExternalChatHash(hashChatId)) {
+      return;
+    }
+  }
+
+  if (els.settingsDialog?.open) {
+    settingsNav.handlePopstate(st);
+    navLastDepth = typeof st?.navDepth === 'number' ? st.navDepth : state.activeChatId ? 1 : 0;
     return;
   }
   if (els.chatInfoDialog?.open) {
     els.chatInfoDialog.close();
+    navLastDepth = typeof st?.navDepth === 'number' ? st.navDepth : state.activeChatId ? 1 : 0;
     return;
   }
   if (els.starredDialog?.open) {
     els.starredDialog.close();
+    navLastDepth = typeof st?.navDepth === 'number' ? st.navDepth : state.activeChatId ? 1 : 0;
     return;
   }
   if (els.mediaDialog.open) {
     els.mediaDialog.close();
+    navLastDepth = typeof st?.navDepth === 'number' ? st.navDepth : state.activeChatId ? 1 : 0;
     return;
   }
-  const st = ev.state;
+
   if (st?.view === 'chat' && typeof st.chatId === 'string') {
-    if (state.authenticated && state.activeChatId !== st.chatId) {
-      void openConversation(st.chatId, { fromPopstate: true });
+    if (state.activeChatId === st.chatId) {
+      navLastDepth = 1;
+      return;
     }
+    if (
+      state.activeChatId === null &&
+      state.authenticated &&
+      st.navSession === NAV_SESSION_ID &&
+      (st.navDepth ?? 1) > navLastDepth
+    ) {
+      navLastDepth = 1;
+      void openConversation(st.chatId, { fromPopstate: true });
+      return;
+    }
+    navLastDepth = 0;
+    if (state.activeChatId !== null) {
+      closeConversation({ fromPopstate: true });
+    }
+    history.replaceState(makeListHistoryState(), '', getListUrl());
     return;
   }
+
+  navLastDepth = 0;
   if (state.activeChatId !== null) {
     closeConversation({ fromPopstate: true });
+  }
+  if (st?.view !== 'list' || st?.navSession !== NAV_SESSION_ID || location.hash) {
+    history.replaceState(makeListHistoryState(), '', getListUrl());
   }
 });
 
@@ -5762,16 +6861,34 @@ function parseChatIdFromHash(hash = location.hash) {
   }
 }
 
-function openChatFromHashIfPresent() {
+function openInitialChatFromHash() {
   if (!state.authenticated) return;
   const hashChatId = parseChatIdFromHash();
-  if (!hashChatId || hashChatId === state.activeChatId) return;
-  if (state.conversations.some((c) => c.chatId === hashChatId)) {
-    void openConversation(hashChatId, { fromPopstate: true });
+  const targetChatId =
+    (hashChatId && state.conversations.some((c) => c.chatId === hashChatId) ? hashChatId : null) ||
+    (!location.hash &&
+    workspaceMemory.getSavedActiveChatId() &&
+    state.conversations.some((c) => c.chatId === workspaceMemory.getSavedActiveChatId())
+      ? workspaceMemory.getSavedActiveChatId()
+      : null);
+  if (targetChatId) {
+    history.replaceState(makeListHistoryState(), '', getListUrl());
+    history.pushState(makeChatHistoryState(targetChatId), '', '#chat=' + encodeURIComponent(targetChatId));
+    navLastDepth = 1;
+    void openConversation(targetChatId, { fromPopstate: true });
+    return;
   }
+  history.replaceState(makeListHistoryState(), '', getListUrl());
+  navLastDepth = 0;
 }
 
-window.addEventListener('hashchange', openChatFromHashIfPresent);
+window.addEventListener('hashchange', () => {
+  if (!state.authenticated || pendingNavSync) return;
+  if (history.state !== null) return;
+  const hashChatId = parseChatIdFromHash();
+  if (!hashChatId || hashChatId === state.activeChatId) return;
+  handleExternalChatHash(hashChatId);
+});
 
 // Unified Declarative Theme, Mode, Font & Device-Local Text Scale Engine
 // Source of truth: theme + colorScheme + font sync via /v1/ui-prefs (core-meta.sqlite);
@@ -5959,6 +7076,10 @@ const uiPrefs = (function createUiPrefsEngine() {
       }
     }
     if (els.themeGrid) {
+      const focusedThemeId =
+        document.activeElement instanceof HTMLElement && els.themeGrid.contains(document.activeElement)
+          ? document.activeElement.dataset.themeId || null
+          : null;
       const resolved = getResolvedScheme();
       const frag = document.createDocumentFragment();
       for (const t of registry.themes) {
@@ -5998,8 +7119,17 @@ const uiPrefs = (function createUiPrefsEngine() {
         frag.appendChild(card);
       }
       els.themeGrid.replaceChildren(frag);
+      syncRadioGroupTabindex(els.themeGrid);
+      if (focusedThemeId) {
+        const nextCard = els.themeGrid.querySelector(`[data-theme-id="${CSS.escape(focusedThemeId)}"]`);
+        if (nextCard instanceof HTMLElement) nextCard.focus({ preventScroll: true });
+      }
     }
     if (els.fontGrid) {
+      const focusedFontId =
+        document.activeElement instanceof HTMLElement && els.fontGrid.contains(document.activeElement)
+          ? document.activeElement.dataset.fontId || null
+          : null;
       const frag = document.createDocumentFragment();
       let lastCategory = null;
       for (const f of registry.fonts) {
@@ -6039,7 +7169,14 @@ const uiPrefs = (function createUiPrefsEngine() {
         frag.appendChild(opt);
       }
       els.fontGrid.replaceChildren(frag);
+      syncRadioGroupTabindex(els.fontGrid);
+      if (focusedFontId) {
+        const nextOpt = els.fontGrid.querySelector(`[data-font-id="${CSS.escape(focusedFontId)}"]`);
+        if (nextOpt instanceof HTMLElement) nextOpt.focus({ preventScroll: true });
+      }
     }
+    syncRadioGroupTabindex(els.schemeSegmented);
+    syncRadioGroupTabindex(els.scaleSegmented);
     if (els.appearanceThemesCount) {
       els.appearanceThemesCount.textContent = `(${registry.themes.length})`;
     }
@@ -6270,7 +7407,9 @@ const uiPrefs = (function createUiPrefsEngine() {
       if (els.appearanceTabThemes && els.appearanceTabFonts) {
         const themesActive = appearanceTab === 'themes';
         els.appearanceTabThemes.setAttribute('aria-selected', String(themesActive));
+        els.appearanceTabThemes.tabIndex = themesActive ? 0 : -1;
         els.appearanceTabFonts.setAttribute('aria-selected', String(!themesActive));
+        els.appearanceTabFonts.tabIndex = themesActive ? -1 : 0;
       }
       if (els.appearancePanelThemes) {
         els.appearancePanelThemes.hidden = appearanceTab !== 'themes';
@@ -6302,7 +7441,7 @@ const uiPrefs = (function createUiPrefsEngine() {
         depth = 'detail';
         if (wasList && backDepth === 1) {
           backDepth = 2;
-          history.pushState({ view: 'settings', depth: 2, category, chatId: state.activeChatId }, '', `#settings-${category}`);
+          history.pushState({ view: 'settings', depth: 2, category, chatId: state.activeChatId, navSession: NAV_SESSION_ID }, '', `#settings-${category}`);
         }
         syncDom();
         if (els.settingsDetail) els.settingsDetail.scrollTop = 0;
@@ -6353,7 +7492,7 @@ const uiPrefs = (function createUiPrefsEngine() {
       syncDom();
       if (!els.settingsDialog.open) {
         if (history.state?.view !== 'settings') {
-          history.pushState({ view: 'settings', depth: 1, chatId: state.activeChatId }, '', '#settings');
+          history.pushState({ view: 'settings', depth: 1, chatId: state.activeChatId, navSession: NAV_SESSION_ID }, '', '#settings');
         }
         backDepth = 1;
         els.settingsDialog.showModal();
@@ -6372,11 +7511,11 @@ const uiPrefs = (function createUiPrefsEngine() {
         // Re-push history entry so browser Back cannot silently discard unsaved edits
         if (viewport === 'mobile' && depth === 'detail') {
           backDepth = 2;
-          history.pushState({ view: 'settings', depth: 2, category, chatId: state.activeChatId }, '', `#settings-${category}`);
+          history.pushState({ view: 'settings', depth: 2, category, chatId: state.activeChatId, navSession: NAV_SESSION_ID }, '', `#settings-${category}`);
           openDiscardPrompt({ type: 'mobile-back' });
         } else {
           backDepth = 1;
-          history.pushState({ view: 'settings', depth: 1, chatId: state.activeChatId }, '', '#settings');
+          history.pushState({ view: 'settings', depth: 1, chatId: state.activeChatId, navSession: NAV_SESSION_ID }, '', '#settings');
           openDiscardPrompt({ type: 'close' });
         }
         return;
@@ -6396,6 +7535,18 @@ const uiPrefs = (function createUiPrefsEngine() {
       backDepth = 0;
       els.settingsDialog.close();
       closingFromPopstate = false;
+    }
+
+    function closeWithoutHistoryPop() {
+      const popped = backDepth;
+      closingFromPopstate = true;
+      backDepth = 0;
+      clearDiscard();
+      if (els.settingsDialog?.open) {
+        els.settingsDialog.close();
+      }
+      closingFromPopstate = false;
+      return popped;
     }
 
     function handleDialogClose() {
@@ -6421,7 +7572,7 @@ const uiPrefs = (function createUiPrefsEngine() {
           depth = 'detail';
           if (backDepth === 1) {
             backDepth = 2;
-            history.pushState({ view: 'settings', depth: 2, category, chatId: state.activeChatId }, '', `#settings-${category}`);
+            history.pushState({ view: 'settings', depth: 2, category, chatId: state.activeChatId, navSession: NAV_SESSION_ID }, '', `#settings-${category}`);
           }
         }
       } else {
@@ -6517,6 +7668,7 @@ const uiPrefs = (function createUiPrefsEngine() {
     return {
       open,
       handlePopstate,
+      closeWithoutHistoryPop,
       setAppearanceTab,
       updateOverviewSubtitles,
       onAccountDirtyChange() {
@@ -6700,9 +7852,45 @@ const uiPrefs = (function createUiPrefsEngine() {
   });
 })();
 
+// Mobile composer overflow popover (+ menu keeps touch targets >= 44x44 px with >= 8px gaps)
+if (els.composerMorePopover) {
+  els.composerMorePopover.addEventListener('beforetoggle', (ev) => {
+    if (ev.newState === 'open') {
+      const voiceItem = els.composerMorePopover.querySelector('[data-composer-more="voice"]');
+      if (voiceItem) voiceItem.hidden = Boolean(els.voiceRecordBtn?.hidden);
+    }
+  });
+  els.composerMorePopover.addEventListener('click', (ev) => {
+    const item = ev.target.closest?.('[data-composer-more]');
+    if (!item) return;
+    const action = item.dataset.composerMore;
+    try {
+      els.composerMorePopover.hidePopover();
+    } catch {
+      // ignore
+    }
+    if (action === 'attach') els.attachBtn?.click();
+    else if (action === 'poll') els.pollBtn?.click();
+    else if (action === 'emoji') els.emojiPickerBtn?.click();
+    else if (action === 'voice') els.voiceRecordBtn?.click();
+  });
+}
+
+// Synchronous draft & workspace flush on unload/pagehide/tab-hide (never lose unsent text or scroll across reload/tray-unload)
+window.addEventListener('pagehide', () => {
+  flushDraftsNow();
+  workspaceMemory.flushNow();
+});
+window.addEventListener('beforeunload', () => {
+  flushDraftsNow();
+  workspaceMemory.flushNow();
+});
+
 // Visibility read sync + instant mobile resume reconnect
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
+    flushDraftsNow();
+    workspaceMemory.flushNow();
     if (isCoarsePointer() && document.activeElement === els.composerInput) {
       els.composerInput.blur();
     }

@@ -79,6 +79,29 @@ function setSelectedIdleMode(mode) {
   if (input) input.checked = true;
 }
 
+function normalizeServerUrl(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  if (!/^https?:\/\//i.test(s)) {
+    s = /^(localhost|127\.0\.0\.1|\[::1\])(?::|\/|$)/i.test(s) ? `http://${s}` : `https://${s}`;
+  }
+  return s.replace(/\/+$/, '');
+}
+
+function validateRemoteUrl(raw) {
+  const normalized = normalizeServerUrl(raw);
+  if (!normalized) return { ok: false, normalized: '', error: 'Bitte gib die Server-URL ein (z. B. https://server.example:18820).' };
+  try {
+    const parsed = new URL(normalized);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { ok: false, normalized, error: 'Server-URL muss mit https:// oder http:// beginnen.' };
+    }
+    return { ok: true, normalized, error: '' };
+  } catch {
+    return { ok: false, normalized, error: 'Ungültige Server-URL — bitte Format https://host:port prüfen.' };
+  }
+}
+
 function renderModePanels() {
   const mode = getSelectedMode();
   const isLocal = mode === 'local';
@@ -94,10 +117,8 @@ function renderModePanels() {
     els.localStatusBadge.textContent = stateSnap.localRunning
       ? 'Lokaler Core aktiv'
       : 'Gekoppelt';
-    els.saveBtn.textContent = 'Lokal starten & Öffnen';
     els.saveBtn.disabled = !stateSnap.localBundleAvailable || !stateSnap.localPaired;
   } else {
-    els.saveBtn.textContent = 'Speichern & Öffnen';
     els.saveBtn.disabled = false;
   }
 
@@ -272,10 +293,40 @@ els.cancelPairBtn.addEventListener('click', async () => {
   renderPairingStatus({ phase: 'idle', qrDataUri: null, emojis: [], error: null, isPaired: false });
 });
 
+const confirmDialogEl = document.getElementById('confirm-dialog');
+const confirmTitleEl = document.getElementById('confirm-title');
+const confirmDescEl = document.getElementById('confirm-desc');
+const confirmOkEl = document.getElementById('confirm-ok');
+const confirmCancelEl = document.getElementById('confirm-cancel');
+
+function openConfirmDialog({ title, desc, okLabel }) {
+  if (!confirmDialogEl) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    if (confirmTitleEl) confirmTitleEl.textContent = title;
+    if (confirmDescEl) confirmDescEl.textContent = desc;
+    if (confirmOkEl) confirmOkEl.textContent = okLabel;
+    confirmDialogEl.returnValue = '';
+    confirmDialogEl.addEventListener(
+      'close',
+      () => {
+        const confirmed = confirmDialogEl.returnValue === 'confirm';
+        confirmDialogEl.returnValue = '';
+        resolve(confirmed);
+      },
+      { once: true },
+    );
+    if (!confirmDialogEl.open) confirmDialogEl.showModal();
+    confirmCancelEl?.focus();
+  });
+}
+
 els.resetLocalBtn.addEventListener('click', async () => {
-  if (!window.confirm('Lokales Threema-Profil und lokale Datenbank auf diesem PC wirklich löschen?')) {
-    return;
-  }
+  const confirmed = await openConfirmDialog({
+    title: 'Lokales Profil löschen',
+    desc: 'Lokales Threema-Profil und lokale Datenbank auf diesem PC unwiderruflich löschen?',
+    okLabel: 'Profil & Datenbank löschen',
+  });
+  if (!confirmed) return;
   stopPairPolling();
   setFeedback('', '');
   setBusy(true);
@@ -296,10 +347,19 @@ els.resetLocalBtn.addEventListener('click', async () => {
 
 els.testBtn.addEventListener('click', async () => {
   setFeedback('', '');
+  const urlCheck = validateRemoteUrl(els.serverUrl.value);
+  if (!urlCheck.ok) {
+    setFeedback('error', urlCheck.error);
+    els.serverUrl.setAttribute('aria-invalid', 'true');
+    els.serverUrl.focus();
+    return;
+  }
+  els.serverUrl.setAttribute('aria-invalid', 'false');
+  els.serverUrl.value = urlCheck.normalized;
   setBusy(true);
   try {
     const res = await invoke('test_connection', {
-      serverUrl: els.serverUrl.value.trim(),
+      serverUrl: urlCheck.normalized,
       token: els.token.value.trim() || null,
     });
     setFeedback(
@@ -314,6 +374,12 @@ els.testBtn.addEventListener('click', async () => {
 });
 
 els.clearTokenBtn.addEventListener('click', async () => {
+  const confirmed = await openConfirmDialog({
+    title: 'Token entfernen',
+    desc: 'Gespeichertes Token aus dem Windows-Tresor entfernen? Das geöffnete Chat-Fenster wird dabei geschlossen.',
+    okLabel: 'Token entfernen',
+  });
+  if (!confirmed) return;
   setFeedback('', '');
   setBusy(true);
   try {
@@ -346,11 +412,27 @@ async function submitSettingsForm() {
   setFeedback('', '');
   const mode = getSelectedMode();
   const rawToken = els.token.value.trim();
+  let serverUrl = els.serverUrl.value.trim();
 
-  if (mode === 'remote' && !stateSnap.hasToken && !rawToken) {
-    setFeedback('error', 'Bitte gib dein webgui-Token ein.');
-    els.token.focus();
-    return;
+  if (mode === 'remote') {
+    const urlCheck = validateRemoteUrl(serverUrl);
+    if (!urlCheck.ok) {
+      setFeedback('error', urlCheck.error);
+      els.serverUrl.setAttribute('aria-invalid', 'true');
+      els.serverUrl.focus();
+      return;
+    }
+    els.serverUrl.setAttribute('aria-invalid', 'false');
+    serverUrl = urlCheck.normalized;
+    els.serverUrl.value = serverUrl;
+
+    if (!stateSnap.hasToken && !rawToken) {
+      setFeedback('error', 'Bitte gib dein Anmelde-Token ein.');
+      els.token.setAttribute('aria-invalid', 'true');
+      els.token.focus();
+      return;
+    }
+    els.token.setAttribute('aria-invalid', 'false');
   }
 
   setBusy(true);
@@ -358,7 +440,7 @@ async function submitSettingsForm() {
     const res = await invoke('save_settings', {
       input: {
         mode,
-        serverUrl: els.serverUrl.value.trim(),
+        serverUrl,
         token: rawToken || null,
         idleMode: getSelectedIdleMode(),
         notificationsEnabled: els.notificationsEnabled.checked,
