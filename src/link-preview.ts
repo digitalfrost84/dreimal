@@ -49,6 +49,7 @@ export interface LinkPreviewServiceOptions {
     readonly maxConcurrent?: number;
     readonly resolveAddresses?: AddressResolver;
     readonly customFetch?: SafeFetchFn;
+    readonly now?: () => number;
 }
 
 const DEFAULT_TIMEOUT_MS = 4_500;
@@ -1129,8 +1130,9 @@ function createPinnedLookup(pinned: readonly ResolvedAddress[]) {
 }
 
 interface CacheEntry {
+    readonly fetchedAtMs: number;
     readonly expiresAtMs: number;
-    readonly result: LinkPreviewResult | null;
+    readonly result: LinkPreviewResult;
 }
 
 interface YouTubeVideoCacheEntry {
@@ -1179,6 +1181,7 @@ export class LinkPreviewService {
     private readonly _maxConcurrent: number;
     private readonly _resolveAddresses: AddressResolver;
     private readonly _customFetch?: SafeFetchFn;
+    private readonly _now: () => number;
     private readonly _cache = new Map<string, CacheEntry>();
     private readonly _inFlight = new Map<string, Promise<LinkPreviewResult | null>>();
     private readonly _youtubeVideoCache = new Map<string, YouTubeVideoCacheEntry>();
@@ -1197,6 +1200,7 @@ export class LinkPreviewService {
         this._maxConcurrent = options.maxConcurrent ?? DEFAULT_MAX_CONCURRENT;
         this._resolveAddresses = options.resolveAddresses ?? defaultResolveAddresses;
         this._customFetch = options.customFetch;
+        this._now = options.now ?? (() => performance.now());
     }
 
     public async fetchPreview(rawUrl: string): Promise<LinkPreviewResult | null> {
@@ -1206,9 +1210,12 @@ export class LinkPreviewService {
         }
 
         const cacheKey = targetUrl.href;
-        const now = Date.now();
+        const now = this._now();
         const cached = this._cache.get(cacheKey);
         if (cached && cached.expiresAtMs > now) {
+            // Refresh LRU recency on hit
+            this._cache.delete(cacheKey);
+            this._cache.set(cacheKey, cached);
             return cached.result;
         }
         if (cached) {
@@ -1224,10 +1231,14 @@ export class LinkPreviewService {
             return null;
         }
 
+        const fetchStartedAt = this._now();
         const promise = this._runPreview(targetUrl)
             .catch(() => null)
             .then((result) => {
-                this._setCache(cacheKey, result);
+                // Only cache validated positive previews; never cache errors or empty misses.
+                if (result) {
+                    this._setCache(cacheKey, result, fetchStartedAt);
+                }
                 return result;
             })
             .finally(() => {
@@ -1240,17 +1251,23 @@ export class LinkPreviewService {
         return promise;
     }
 
-    private _setCache(key: string, result: LinkPreviewResult | null): void {
-        if (this._cache.size >= this._maxCacheEntries) {
+    private _setCache(key: string, result: LinkPreviewResult, fetchedAtMs: number): void {
+        const prev = this._cache.get(key);
+        // Strict writer fencing: never let a slower older fetch overwrite a fresher entry.
+        if (prev && prev.fetchedAtMs > fetchedAtMs) {
+            return;
+        }
+        if (this._cache.has(key)) {
+            this._cache.delete(key);
+        } else if (this._cache.size >= this._maxCacheEntries) {
             const oldestKey = this._cache.keys().next().value;
             if (oldestKey !== undefined) {
                 this._cache.delete(oldestKey);
             }
         }
-        // Cache negative results much shorter (60s) than successful previews (15m)
-        const ttl = result ? this._cacheTtlMs : Math.min(this._cacheTtlMs, 60_000);
         this._cache.set(key, {
-            expiresAtMs: Date.now() + ttl,
+            fetchedAtMs,
+            expiresAtMs: this._now() + this._cacheTtlMs,
             result,
         });
     }

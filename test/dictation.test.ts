@@ -142,9 +142,10 @@ describe('ElevenLabs Scribe Realtime Provider (hostile mock WS)', () => {
     let mockHttp: http.Server;
     let mockWss: WebSocketServer;
     let mockBaseUrl: string;
-    let nextBehavior: 'normal' | 'reject401' | 'dropMidStream' | 'hangDrain' = 'normal';
+    let nextBehavior: 'normal' | 'reject401' | 'dropMidStream' | 'hangDrain' | 'vadAutoCommitThenSilent' = 'normal';
     let lastUpgradeReq: { url: string; apiKey: string | undefined } | null = null;
     let receivedChunks = 0;
+    let receivedManualCommits = 0;
 
     before(async () => {
         mockHttp = http.createServer();
@@ -175,9 +176,16 @@ describe('ElevenLabs Scribe Realtime Provider (hostile mock WS)', () => {
                             ws.terminate();
                             return;
                         }
+                        if (nextBehavior === 'vadAutoCommitThenSilent') {
+                            if (receivedChunks === 1) {
+                                ws.send(JSON.stringify({ message_type: 'committed_transcript', text: 'Erster Satz.' }));
+                            }
+                            return;
+                        }
                         ws.send(JSON.stringify({ message_type: 'partial_transcript', text: 'Hallo Welt' }));
                     }
                     if (msg.commit === true) {
+                        receivedManualCommits++;
                         if (nextBehavior === 'hangDrain') {
                             return; // simulate hung provider during drain
                         }
@@ -239,6 +247,8 @@ describe('ElevenLabs Scribe Realtime Provider (hostile mock WS)', () => {
         assert.match(lastUpgradeReq?.url ?? '', /model_id=scribe_v2_realtime/);
         assert.match(lastUpgradeReq?.url ?? '', /language_code=de/);
         assert.match(lastUpgradeReq?.url ?? '', /no_verbatim=true/);
+        assert.match(lastUpgradeReq?.url ?? '', /filter_background_audio=true/);
+        assert.ok(!(lastUpgradeReq?.url ?? '').includes('vad_silence_threshold_secs='));
         assert.match(lastUpgradeReq?.url ?? '', /keyterms=Threema&keyterms=OpenClaw/);
 
         session.pushPcm16(Buffer.alloc(3200));
@@ -338,7 +348,54 @@ describe('ElevenLabs Scribe Realtime Provider (hostile mock WS)', () => {
         assert.deepEqual(parsed.searchParams.getAll('secondary_languages'), ['de', 'en']);
         assert.equal(parsed.searchParams.get('transcript_edit'), 'Format ISO dates');
         assert.equal(parsed.searchParams.getAll('keyterms').length, 120);
+        assert.equal(parsed.searchParams.get('filter_background_audio'), 'true');
+        assert.equal(parsed.searchParams.get('vad_silence_threshold_secs'), null);
         session.cancel();
+    });
+
+    it('skips manual commit on stop when only silent trailing audio arrived after a VAD commit', async () => {
+        nextBehavior = 'vadAutoCommitThenSilent';
+        receivedChunks = 0;
+        receivedManualCommits = 0;
+        const provider = createElevenLabsSttProvider({
+            resolveApiKey: () => 'el-test-key',
+            baseUrl: mockBaseUrl,
+            filterBackgroundAudio: false,
+            vadSilenceThresholdSecs: 1.2,
+        });
+
+        const finals: string[] = [];
+        let closedCount = 0;
+        const session = provider.createSession({
+            callbacks: {
+                onReady: () => undefined,
+                onPartial: () => undefined,
+                onTranscript: (t) => finals.push(t),
+                onError: (err) => assert.fail(`Unexpected error: ${err.message}`),
+                onClose: () => closedCount++,
+            },
+        });
+
+        await session.connect(AbortSignal.timeout(3_000));
+        const parsed = new URL(`wss://example.com${lastUpgradeReq?.url ?? ''}`);
+        assert.equal(parsed.searchParams.get('filter_background_audio'), 'false');
+        assert.equal(parsed.searchParams.get('vad_silence_threshold_secs'), '1.2');
+
+        // 1st chunk triggers mock VAD commit
+        const loud = Buffer.alloc(3200);
+        for (let i = 0; i < 1600; i++) loud.writeInt16LE(4000, i * 2);
+        session.pushPcm16(loud);
+        await new Promise((r) => setTimeout(r, 40));
+        assert.deepEqual(finals, ['Erster Satz.']);
+
+        // 2nd chunk is pure silence / low room noise arriving before Stop
+        session.pushPcm16(Buffer.alloc(3200));
+        await new Promise((r) => setTimeout(r, 20));
+
+        await session.finish(AbortSignal.timeout(3_000));
+        assert.equal(receivedManualCommits, 0, 'Must not force commit:true on silent tail after VAD commit');
+        assert.deepEqual(finals, ['Erster Satz.']);
+        assert.equal(closedCount, 1);
     });
 });
 

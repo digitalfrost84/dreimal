@@ -85,6 +85,7 @@ interface IndexedConversation {
     unsubItem?: () => void;
     unsubLastMsg?: () => void;
     subscribedLastMsgId?: string;
+    subscribedLastMsgBundle?: any;
 }
 
 interface CachedConversationHandle {
@@ -92,6 +93,10 @@ interface CachedConversationHandle {
     bundle: any;
     unsubVm?: () => void;
     unsubMsgs?: () => void;
+    unsubMsgDelta?: () => void;
+    msgUnsubs: Map<any, () => void>;
+    initialHydrationDone: boolean;
+    closed: boolean;
     lastUsedAt: number;
 }
 
@@ -443,6 +448,315 @@ function normalizePollData(pollData: any): Record<string, unknown> | undefined {
         numberOfParticipants: Number(pollData.numberOfParticipants ?? 0),
         choices,
     };
+}
+
+interface MessageMutationSnapshot {
+    readonly id: string;
+    readonly kind: 'regular' | 'deleted' | 'status';
+    readonly status?: OutboundDeliveryStatus;
+    readonly reactionsSig: string;
+    readonly editSig: string;
+    readonly pollSig: string;
+    readonly contentSig: string;
+}
+
+type MessageMutationKind = 'deleted-everyone' | 'reaction' | 'edit' | 'poll' | 'update';
+
+function computeMessageMutationSnapshot(mvm: any): MessageMutationSnapshot | null {
+    if (!mvm || mvm.id === undefined || mvm.id === null) return null;
+    const id = String(mvm.id);
+
+    if (mvm.type === 'deleted-message') {
+        const deletedAt = toIso(mvm.status?.deleted?.at) ?? '';
+        return {
+            id,
+            kind: 'deleted',
+            reactionsSig: '',
+            editSig: '',
+            pollSig: '',
+            contentSig: `deleted\x1f${deletedAt}`,
+        };
+    }
+
+    if (mvm.type === 'regular-message') {
+        const status = mvm.direction === 'outbound' ? deriveOutboundStatus(mvm.status) : undefined;
+        const reactions = normalizeReactions(mvm.emojiReactions);
+        const reactionsSig = reactions
+            ? [...reactions]
+                  .sort((a, b) => {
+                      const ea = String(a.emoji ?? '');
+                      const eb = String(b.emoji ?? '');
+                      return ea < eb ? -1 : ea > eb ? 1 : 0;
+                  })
+                  .map((r) => {
+                      const senders = Array.isArray(r.senders)
+                          ? (r.senders as Array<{identity?: string; name?: string; isSelf?: boolean}>)
+                                .map((s) => s.identity || (s.isSelf ? 'self' : String(s.name ?? '')))
+                                .sort()
+                                .join(',')
+                          : '';
+                      return `${String(r.emoji ?? '')}=${Number(r.count ?? 0)}:${r.byMe ? 1 : 0}:${senders}`;
+                  })
+                  .join('|')
+            : '';
+
+        const editedAt = toIso(mvm.status?.edited?.at) ?? '';
+        const historyLen = Array.isArray(mvm.history) ? mvm.history.length : 0;
+        const textRaw = typeof mvm.text?.raw === 'string' ? mvm.text.raw : '';
+        const editSig = `${editedAt}\x1e${historyLen}\x1e${textRaw}`;
+
+        const poll = normalizePollData(mvm.pollData);
+        const pollSig = poll
+            ? `${String(poll.state ?? '')}|${Number(poll.numberOfParticipants ?? 0)}|${(
+                  (poll.choices as Array<Record<string, unknown>>) ?? []
+              )
+                  .map((c) => {
+                      const voters = Array.isArray(c.voters)
+                          ? (c.voters as Array<{identity?: string; name?: string}>)
+                                .map((v) => v.identity || String(v.name ?? ''))
+                                .sort()
+                                .join(',')
+                          : '';
+                      return `${Number(c.choiceId ?? 0)}=${Number(c.voteCount ?? 0)}:${c.votedByMe ? 1 : 0}:${voters}`;
+                  })
+                  .join(';')}`
+            : '';
+
+        const fileSyncSig = mvm.file ? `${String(mvm.file.type ?? '')}:${String(mvm.file.sync?.state ?? '')}` : '';
+        const contentSig = `regular\x1f${reactionsSig}\x1f${editSig}\x1f${pollSig}\x1f${fileSyncSig}`;
+
+        return {
+            id,
+            kind: 'regular',
+            ...(status ? {status} : {}),
+            reactionsSig,
+            editSig,
+            pollSig,
+            contentSig,
+        };
+    }
+
+    const stType = String(mvm.status?.type ?? 'update');
+    return {
+        id,
+        kind: 'status',
+        reactionsSig: '',
+        editSig: '',
+        pollSig: '',
+        contentSig: `status\x1f${stType}`,
+    };
+}
+
+function classifyMessageMutation(
+    prev: MessageMutationSnapshot,
+    next: MessageMutationSnapshot,
+): MessageMutationKind | null {
+    if (prev.contentSig === next.contentSig) return null;
+    if (next.kind === 'deleted' && prev.kind !== 'deleted') return 'deleted-everyone';
+    if (prev.reactionsSig !== next.reactionsSig) return 'reaction';
+    if (prev.editSig !== next.editSig) return 'edit';
+    if (prev.pollSig !== next.pollSig) return 'poll';
+    return 'update';
+}
+
+function createMessageMutationTracker(
+    emitEvent: (ev: Record<string, unknown>) => void,
+    isHydrated: () => boolean,
+    maxSnapshots = 4096,
+) {
+    const snapshots = new Map<string, MessageMutationSnapshot>();
+    let mutationEpoch = 0;
+
+    const remember = (chatId: string, snap: MessageMutationSnapshot): MessageMutationSnapshot | undefined => {
+        const key = `${chatId}\x1f${snap.id}`;
+        const prev = snapshots.get(key);
+        if (prev) {
+            snapshots.delete(key);
+        } else if (snapshots.size >= maxSnapshots) {
+            const oldestKey = snapshots.keys().next().value;
+            if (oldestKey !== undefined) {
+                snapshots.delete(oldestKey);
+            }
+        }
+        snapshots.set(key, snap);
+        return prev;
+    };
+
+    const observe = (
+        chatId: string,
+        mvm: any,
+        allowEmit = isHydrated(),
+    ): {emittedStatus: boolean; emittedUpdate: boolean} => {
+        const next = computeMessageMutationSnapshot(mvm);
+        if (!next) return {emittedStatus: false, emittedUpdate: false};
+        const prev = remember(chatId, next);
+        if (!prev || !allowEmit) return {emittedStatus: false, emittedUpdate: false};
+
+        let emittedUpdate = false;
+        let emittedStatus = false;
+
+        const mutationKind = classifyMessageMutation(prev, next);
+        if (mutationKind !== null) {
+            mutationEpoch += 1;
+            emitEvent({
+                type: 'message.updated',
+                chatId,
+                dedupeKey: `mupd:${chatId}:${next.id}:${mutationKind}:${mutationEpoch}:${Date.now()}`,
+                payload: {
+                    chatId,
+                    messageId: next.id,
+                    kind: mutationKind,
+                },
+            });
+            emittedUpdate = true;
+        }
+
+        if (next.status && next.status !== prev.status) {
+            emitEvent({
+                type: 'message.status',
+                chatId,
+                dedupeKey: `st:${chatId}:${next.id}:${next.status}`,
+                payload: {
+                    chatId,
+                    messageId: next.id,
+                    status: next.status,
+                },
+            });
+            emittedStatus = true;
+        }
+
+        return {emittedStatus, emittedUpdate};
+    };
+
+    const clearChat = (chatId: string) => {
+        const prefix = `${chatId}\x1f`;
+        for (const key of Array.from(snapshots.keys())) {
+            if (key.startsWith(prefix)) {
+                snapshots.delete(key);
+            }
+        }
+    };
+
+    const clearAll = () => {
+        snapshots.clear();
+    };
+
+    return {observe, clearChat, clearAll};
+}
+
+function createConversationMessageWatcher(
+    entry: CachedConversationHandle,
+    observe: (chatId: string, mvm: any, allowEmit?: boolean) => void,
+    isHydrated: () => boolean,
+) {
+    const unwatchBundle = (mb: any) => {
+        const unsub = entry.msgUnsubs.get(mb);
+        if (!unsub) return;
+        entry.msgUnsubs.delete(mb);
+        try {
+            unsub();
+        } catch {
+            // ignore unsubscribe failure
+        }
+    };
+
+    const watchBundle = async (mb: any, allowInitialEmit: boolean) => {
+        if (entry.closed || !mb || entry.msgUnsubs.has(mb)) return;
+        entry.msgUnsubs.set(mb, () => undefined);
+        try {
+            const mvmStore = await mb.viewModelStore;
+            if (entry.closed || !entry.msgUnsubs.has(mb)) return;
+            if (typeof mvmStore?.subscribe === 'function') {
+                let isInitial = true;
+                const unsub = mvmStore.subscribe((mvm: any) => {
+                    const allowEmit = isInitial ? allowInitialEmit && isHydrated() : isHydrated();
+                    isInitial = false;
+                    observe(entry.chatId, mvm, allowEmit);
+                });
+                if (entry.closed || !entry.msgUnsubs.has(mb)) {
+                    try {
+                        unsub();
+                    } catch {
+                        // ignore
+                    }
+                    return;
+                }
+                entry.msgUnsubs.set(mb, unsub);
+            } else {
+                entry.msgUnsubs.delete(mb);
+            }
+        } catch {
+            if (entry.msgUnsubs.has(mb)) {
+                entry.msgUnsubs.delete(mb);
+            }
+        }
+    };
+
+    const attach = async (msgSetStore: any) => {
+        if (!msgSetStore || entry.closed) return;
+        if (typeof msgSetStore.delta?.subscribe === 'function') {
+            try {
+                entry.unsubMsgDelta = msgSetStore.delta.subscribe((ev: any) => {
+                    if (entry.closed || !Array.isArray(ev)) return;
+                    const deltaType = ev[0];
+                    const items = Array.isArray(ev[1]) ? ev[1] : [];
+                    if (deltaType === 0 /* DeltaUpdateType.ADDED */) {
+                        const allowInitialEmit = entry.initialHydrationDone;
+                        for (const mb of items) {
+                            void watchBundle(mb, allowInitialEmit);
+                        }
+                    } else if (deltaType === 1 /* DeltaUpdateType.DELETED */) {
+                        for (const mb of items) {
+                            unwatchBundle(mb);
+                        }
+                    } else if (deltaType === 2 /* DeltaUpdateType.CLEARED */) {
+                        for (const mb of Array.from(entry.msgUnsubs.keys())) {
+                            unwatchBundle(mb);
+                        }
+                    }
+                });
+            } catch {
+                // ignore delta subscribe failure
+            }
+        }
+        if (typeof msgSetStore.get === 'function') {
+            try {
+                const initialBundles = Array.from((await msgSetStore.get()) as Iterable<any>);
+                for (const mb of initialBundles) {
+                    void watchBundle(mb, false);
+                }
+            } catch {
+                // ignore initial get failure
+            }
+        }
+    };
+
+    const cleanup = () => {
+        entry.closed = true;
+        try {
+            entry.unsubMsgDelta?.();
+        } catch {
+            // ignore
+        }
+        entry.unsubMsgDelta = undefined;
+        try {
+            entry.unsubMsgs?.();
+        } catch {
+            // ignore
+        }
+        entry.unsubMsgs = undefined;
+        try {
+            entry.unsubVm?.();
+        } catch {
+            // ignore
+        }
+        entry.unsubVm = undefined;
+        for (const mb of Array.from(entry.msgUnsubs.keys())) {
+            unwatchBundle(mb);
+        }
+    };
+
+    return {attach, watchBundle, unwatchBundle, cleanup};
 }
 
 async function normalizeMessageVm(chatId: string, mvm: any): Promise<Record<string, unknown>> {
@@ -989,6 +1303,11 @@ export async function createThreemaBackendAdapter(options: AdapterOptions) {
     let hydrated = false;
     let convListDirty = true;
     let sortedConversationsCache: Array<Record<string, unknown>> = [];
+    const mutationTracker = createMessageMutationTracker(emit, () => hydrated);
+    const cleanupOpenConversation = (entry: CachedConversationHandle | undefined) => {
+        if (!entry) return;
+        createConversationMessageWatcher(entry, mutationTracker.observe, () => hydrated).cleanup();
+    };
 
     const waitForStoreCondition = async (
         store: any,
@@ -1293,54 +1612,58 @@ export async function createThreemaBackendAdapter(options: AdapterOptions) {
             ...(lastStatus !== undefined ? {lastMessageStatus: lastStatus} : {}),
             ...(itemVm.lastUpdate ? {lastActivityAt: toIso(itemVm.lastUpdate)} : {}),
             _lastMsgId: lastMsgId,
+            _lastMvm: mvm,
         };
     };
 
     const syncLastMessageSub = async (entry: IndexedConversation, itemBundle: any, itemVm: any, lastMsgId?: string) => {
-        if (!itemVm?.lastMessage || !lastMsgId) return;
-        if (entry.subscribedLastMsgId === lastMsgId && entry.unsubLastMsg) return;
+        if (!itemVm?.lastMessage || !lastMsgId) {
+            entry.unsubLastMsg?.();
+            entry.unsubLastMsg = undefined;
+            entry.subscribedLastMsgId = undefined;
+            entry.subscribedLastMsgBundle = undefined;
+            return;
+        }
+        if (
+            entry.subscribedLastMsgId === lastMsgId &&
+            entry.subscribedLastMsgBundle === itemVm.lastMessage &&
+            entry.unsubLastMsg
+        ) {
+            return;
+        }
         entry.unsubLastMsg?.();
         entry.unsubLastMsg = undefined;
         entry.subscribedLastMsgId = lastMsgId;
+        entry.subscribedLastMsgBundle = itemVm.lastMessage;
         try {
             const msgVmStore = await itemVm.lastMessage.viewModelStore;
             if (typeof msgVmStore?.subscribe === 'function') {
                 entry.unsubLastMsg = msgVmStore.subscribe((updatedMvm: any) => {
                     const p = previewFromMessageVm(updatedMvm);
-                    if (!p.id || p.id !== entry.lastSeenMsgId) return;
-                    const nextStatus = p.status;
-                    const prevLastMsg = entry.summary.lastMessage as AdapterLastMessageSummary | undefined;
-                    const previewChanged =
-                        (p.preview !== undefined && p.preview !== entry.summary.lastMessagePreview) ||
-                        p.lastMessage?.kind !== prevLastMsg?.kind;
-                    if (previewChanged) {
-                        entry.summary = {
-                            ...entry.summary,
-                            ...(p.preview !== undefined ? {lastMessagePreview: p.preview} : {}),
-                            ...(p.lastMessage !== undefined ? {lastMessage: p.lastMessage} : {}),
-                        };
-                        convListDirty = true;
-                    }
-                    if (nextStatus && nextStatus !== entry.lastSeenMsgStatus) {
-                        entry.lastSeenMsgStatus = nextStatus;
-                        entry.summary = {
-                            ...entry.summary,
-                            lastMessageStatus: nextStatus,
-                        };
-                        convListDirty = true;
-                        if (hydrated) {
-                            emit({
-                                type: 'message.status',
-                                chatId: entry.chatId,
-                                dedupeKey: `st:${entry.chatId}:${p.id}:${nextStatus}`,
-                                payload: {
-                                    chatId: entry.chatId,
-                                    messageId: p.id,
-                                    status: nextStatus,
-                                },
-                            });
+                    if (p.id && p.id === entry.lastSeenMsgId) {
+                        const nextStatus = p.status;
+                        const prevLastMsg = entry.summary.lastMessage as AdapterLastMessageSummary | undefined;
+                        const previewChanged =
+                            (p.preview !== undefined && p.preview !== entry.summary.lastMessagePreview) ||
+                            p.lastMessage?.kind !== prevLastMsg?.kind;
+                        if (previewChanged) {
+                            entry.summary = {
+                                ...entry.summary,
+                                ...(p.preview !== undefined ? {lastMessagePreview: p.preview} : {}),
+                                ...(p.lastMessage !== undefined ? {lastMessage: p.lastMessage} : {}),
+                            };
+                            convListDirty = true;
+                        }
+                        if (nextStatus && nextStatus !== entry.lastSeenMsgStatus) {
+                            entry.lastSeenMsgStatus = nextStatus;
+                            entry.summary = {
+                                ...entry.summary,
+                                lastMessageStatus: nextStatus,
+                            };
+                            convListDirty = true;
                         }
                     }
+                    mutationTracker.observe(entry.chatId, updatedMvm, hydrated);
                 });
             }
         } catch {
@@ -1353,7 +1676,9 @@ export async function createThreemaBackendAdapter(options: AdapterOptions) {
         const chatId = deriveChatId(itemVm);
         const rawSummary = await buildSummary(itemVm);
         const lastMsgId = rawSummary._lastMsgId as string | undefined;
+        const lastMvm = rawSummary._lastMvm;
         delete rawSummary._lastMsgId;
+        delete rawSummary._lastMvm;
         const lastMsgStatus = rawSummary.lastMessageStatus as string | undefined;
 
         const prev = convIndex.get(chatId);
@@ -1409,6 +1734,10 @@ export async function createThreemaBackendAdapter(options: AdapterOptions) {
         }
         convListDirty = true;
 
+        const observed = lastMvm
+            ? mutationTracker.observe(chatId, lastMvm, hydrated && !changedMsg)
+            : {emittedStatus: false, emittedUpdate: false};
+
         await syncLastMessageSub(entry, itemBundle, itemVm, lastMsgId);
 
         if (changedMsg) {
@@ -1428,7 +1757,7 @@ export async function createThreemaBackendAdapter(options: AdapterOptions) {
                     lastActivityAt: rawSummary.lastActivityAt,
                 },
             });
-        } else if (changedStatus) {
+        } else if (changedStatus && !observed.emittedStatus) {
             emit({
                 type: 'message.status',
                 chatId,
@@ -1517,8 +1846,7 @@ export async function createThreemaBackendAdapter(options: AdapterOptions) {
                 }
                 if (oldestKey) {
                     const evicted = openConversations.get(oldestKey);
-                    evicted?.unsubMsgs?.();
-                    evicted?.unsubVm?.();
+                    cleanupOpenConversation(evicted);
                     openConversations.delete(oldestKey);
                 }
             }
@@ -1530,10 +1858,15 @@ export async function createThreemaBackendAdapter(options: AdapterOptions) {
             const entry: CachedConversationHandle = {
                 chatId,
                 bundle,
+                msgUnsubs: new Map(),
+                initialHydrationDone: false,
+                closed: false,
                 lastUsedAt: Date.now(),
             };
 
-            // Activate lazy ConversationViewModelStore & messageSetStore
+            // Activate lazy ConversationViewModelStore & messageSetStore and watch individual
+            // message ViewModels so remote/synced reactions, edits, deletes, poll updates, and
+            // delivery statuses on any message in the active window emit live events.
             const vmStore = await bundle.viewModelStore;
             if (typeof vmStore?.subscribe === 'function') {
                 entry.unsubVm = vmStore.subscribe(() => undefined);
@@ -1543,6 +1876,8 @@ export async function createThreemaBackendAdapter(options: AdapterOptions) {
             if (typeof msgSetStore?.subscribe === 'function') {
                 entry.unsubMsgs = msgSetStore.subscribe(() => undefined);
             }
+            const watcher = createConversationMessageWatcher(entry, mutationTracker.observe, () => hydrated);
+            await watcher.attach(msgSetStore);
 
             openConversations.set(chatId, entry);
 
@@ -1556,6 +1891,7 @@ export async function createThreemaBackendAdapter(options: AdapterOptions) {
                     80,
                 );
             }
+            entry.initialHydrationDone = true;
             return entry;
         })();
 
@@ -2390,6 +2726,7 @@ export async function createThreemaBackendAdapter(options: AdapterOptions) {
             if (!open) return {ok: false, reason: 'conversation_not_found'};
             const convCtrl = await open.bundle.viewModelController;
             await convCtrl.clear();
+            mutationTracker.clearChat(chatId);
             const indexed = convIndex.get(chatId);
             if (indexed) {
                 indexed.summary = {
@@ -2415,9 +2752,9 @@ export async function createThreemaBackendAdapter(options: AdapterOptions) {
             if (!open) return {ok: false, reason: 'conversation_not_found'};
             const convCtrl = await open.bundle.viewModelController;
             await convCtrl.delete();
-            open.unsubMsgs?.();
-            open.unsubVm?.();
+            cleanupOpenConversation(open);
             openConversations.delete(chatId);
+            mutationTracker.clearChat(chatId);
             const indexed = convIndex.get(chatId);
             if (indexed) {
                 indexed.summary = {
@@ -2979,10 +3316,10 @@ export async function createThreemaBackendAdapter(options: AdapterOptions) {
                 entry.unsubLastMsg?.();
             }
             for (const open of openConversations.values()) {
-                open.unsubMsgs?.();
-                open.unsubVm?.();
+                cleanupOpenConversation(open);
             }
             openConversations.clear();
+            mutationTracker.clearAll();
             listeners.clear();
         },
     };

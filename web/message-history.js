@@ -600,6 +600,52 @@ export class MessageHistoryStore {
     return changed;
   }
 
+  /**
+   * Update existing cached messages in-place (e.g., remote reaction/edit/delete on a
+   * scrolled-up older message) without changing rendered window bounds or scroll position.
+   */
+  patchMessages(chatId, incoming) {
+    const entry = this.#chats.get(chatId);
+    if (!entry || !Array.isArray(incoming) || incoming.length === 0) return false;
+    const byId = new Map();
+    for (const msg of incoming) {
+      if (!msg || msg.id === undefined || msg.id === null) continue;
+      byId.set(String(msg.id), msg);
+    }
+    if (byId.size === 0) return false;
+    let changed = false;
+    entry.rendered = entry.rendered.map((m) => {
+      const fresh = byId.get(String(m.id));
+      if (!fresh) return m;
+      changed = true;
+      return fresh;
+    });
+    entry.readyOlder = entry.readyOlder.map((m) => {
+      const fresh = byId.get(String(m.id));
+      if (!fresh) return m;
+      changed = true;
+      return fresh;
+    });
+    if (changed) {
+      entry.lastTouchedAt = Date.now();
+      this.#schedulePersist(chatId);
+    }
+    return changed;
+  }
+
+  /**
+   * Drop pre-fetched older pages for a chat so future upward scrolls refetch fresh
+   * server state after an out-of-band remote mutation (reaction, edit, delete, poll).
+   */
+  invalidateOlderCache(chatId) {
+    const entry = this.#chats.get(chatId);
+    if (!entry || entry.readyOlder.length === 0) return false;
+    entry.readyOlder = [];
+    entry.hasMoreRemote = true;
+    this.#schedulePersist(chatId);
+    return true;
+  }
+
   clearChat(chatId) {
     const entry = this.#chats.get(chatId);
     if (entry) {

@@ -104,6 +104,8 @@ export interface ElevenLabsProviderConfig {
     readonly modelId?: string;
     readonly language?: string;
     readonly noVerbatim?: boolean;
+    /** ElevenLabs background audio / noise / click filtering (default: true). */
+    readonly filterBackgroundAudio?: boolean;
     readonly keyterms?: readonly string[];
     /** Scribe v3 Live (`scribe_v3_live`): track mid-session language switches (default: true when language is auto). */
     readonly multilangMode?: boolean;

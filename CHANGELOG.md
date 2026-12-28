@@ -2,6 +2,13 @@
 
 All notable changes to **Dreimal** are documented in this file.
 
+## [0.4.2] — 2026-12-28
+
+### Fixed & Improved
+- **Live Remote & Synced Message Updates:** Incoming and multi-device-synced emoji reactions, message edits, deletes for everyone, poll votes, and delivery/read receipts now emit deduplicated live `message.updated` / `message.status` events across both conversation previews and open chat windows — including non-monotonic reaction toggles, in-place patching for scrolled-up older messages, and automatic active-chat reconciliation on WebSocket reconnect.
+- **Link Preview Caching & Send Grace Window:** Adds a client-side LRU link-preview cache, coalesces duplicate preview lookups, and bounds the pre-send preview grace window so pasted URLs resolve smoothly without redundant requests or send stalls.
+- **ElevenLabs Dictation Filtering & Tail Commits:** Enables ElevenLabs background-audio filtering by default, uses the provider's default VAD threshold, and avoids empty trailing commits on dictation stop.
+
 ## [0.4.1] — 2026-12-19
 
 ### Added & Improved

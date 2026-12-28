@@ -2,7 +2,7 @@
 // Strictly caches ONLY public static app-shell assets — NEVER /v1/*, /auth/*, or private media.
 
 const CACHE_PREFIX = 'dreimal-shell-';
-const CACHE_NAME = `${CACHE_PREFIX}v12`;
+const CACHE_NAME = `${CACHE_PREFIX}v14`;
 
 const SHELL_PATHS = new Set([
   '/',
@@ -29,6 +29,7 @@ const SHELL_PATHS = new Set([
   '/text-format.js',
   '/clean-links.js',
   '/clean-urls-rules.js',
+  '/link-preview-client.js',
   '/share-target.js',
   '/doodle.svg',
   '/doodle-dark.svg',
@@ -64,9 +65,9 @@ const PRECACHE_URLS = [
   '/',
   '/tokens.css?v=18',
   '/app.css?v=42',
-  '/app.js?v=60',
+  '/app.js?v=62',
   '/session-boot.js?v=1',
-  '/message-history.js?v=2',
+  '/message-history.js?v=3',
   '/message-actions.js?v=8',
   '/media-composer.js?v=7',
   '/chat-actions.js?v=6',
@@ -82,6 +83,7 @@ const PRECACHE_URLS = [
   '/text-format.js?v=1',
   '/clean-links.js?v=1',
   '/clean-urls-rules.js?v=1',
+  '/link-preview-client.js?v=1',
   '/share-target.js?v=1',
   '/doodle.svg',
   '/doodle-dark.svg',

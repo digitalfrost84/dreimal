@@ -121,12 +121,12 @@ Every theme is carefully balanced for **both Light and Dark mode** — and autom
 
 ---
 
-## 4. Automatic Link Previews on Paste (`src/link-preview.ts`, `web/app.js`)
+## 4. Automatic Link Previews on Paste (`src/link-preview.ts`, `web/link-preview-client.js`, `web/app.js`)
 
 Because Threema clients do not generate server-side link cards for ordinary messages, Dreimal can automatically attach a concise, formatted text preview whenever you paste a URL into the composer — completely deterministic and with **zero LLM calls**:
 
-- **How it works in the composer:** Pasting an `http(s)` URL triggers `POST /v1/link-preview` on your daemon and opens a compact preview bar above the message box showing the resolved title and short description.
-  - **Included on Send:** Sending the message automatically attaches the formatted text block (`*Title*` + short description) to your outgoing message so every recipient sees what the link is about.
+- **How it works in the composer:** Pasting an `http(s)` URL checks an in-memory client LRU cache (`web/link-preview-client.js`, 64 entries, 15 min monotonic TTL, cleared on logout) first for an instant 0 ms preview on repeat pastes; on a cache miss it triggers a coalesced `POST /v1/link-preview` on your daemon and opens a compact preview bar above the message box showing the resolved title and short description.
+  - **Included on Send:** Sending the message automatically attaches the formatted text block (`*Title*` + short description) to your outgoing message so every recipient sees what the link is about. If a cold fetch is still in flight when you press Send immediately, the composer waits up to 350 ms before sending bare text so fast lookups are preserved without blocking slow sites, while the background fetch continues warming the cache for subsequent chats.
   - **Edit before sending:** Click **Bearbeiten** to pull the formatted preview directly into the composer input if you want to tweak or shorten it first.
   - **Dismiss cleanly:** Press `Esc` or click `✕` to discard the preview for that URL and send only the raw message. Pending previews are strictly isolated per chat and cleared whenever you switch conversations.
 - **Supported sources:**

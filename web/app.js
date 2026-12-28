@@ -28,6 +28,12 @@ import {
 import { appendFormattedThreemaText, stripThreemaFormatting } from './text-format.js?v=1';
 import { cleanLinksInText } from './clean-links.js?v=1';
 import {
+  DEFAULT_LINK_PREVIEW_SEND_GRACE_MS,
+  LinkPreviewClient,
+  isValidLinkPreviewPayload,
+  normalizeLinkPreviewUrl,
+} from './link-preview-client.js?v=1';
+import {
   SHARE_STORAGE_KEY,
   extractIncomingShareFromLocation,
   mergeSharedTextIntoDraft,
@@ -44,7 +50,7 @@ import {
   PREFETCH_TARGET_BUFFER,
   PREPEND_BATCH_SIZE,
   TRIM_TAIL_KEEP_COUNT,
-} from './message-history.js?v=2';
+} from './message-history.js?v=3';
 import { normalizeReplyBackend, normalizeSensitivity, WordPredictController } from './word-predict.js?v=15';
 
 // Classic v1-style Threema WebGUI — zero innerHTML, strict CSP + Trusted Types compliant.
@@ -74,7 +80,7 @@ const swUrlPolicy = window.trustedTypes?.createPolicy('threema-sw', {
 
 function registerServiceWorker() {
   if (!('serviceWorker' in navigator)) return;
-  const rawUrl = '/sw.js?v=32';
+  const rawUrl = '/sw.js?v=34';
   const scriptUrl = swUrlPolicy ? swUrlPolicy.createScriptURL(rawUrl) : rawUrl;
   void navigator.serviceWorker
     .register(scriptUrl, { scope: '/', updateViaCache: 'none' })
@@ -122,6 +128,7 @@ const state = {
   starredList: [],
   lastEventSeq: 0,
   ws: null,
+  wsHasConnected: false,
   wsRetryMs: 1000,
   wsReconnectTimer: null,
   sending: false,
@@ -137,6 +144,7 @@ const state = {
   linkPreviewGen: 0,
   pendingLinkPreview: null,
   dismissedLinkPreviewUrl: null,
+  lastPastedLinkPreview: null,
   emojiMenu: {
     open: false,
     start: -1,
@@ -2048,7 +2056,14 @@ function messageRowSignature(chatId, msg, isGrouped, showSender) {
   const st = msg.direction === 'outbound' ? deriveMessageStatus(msg) : 'inbound';
   const rxSig =
     Array.isArray(msg.reactions) && msg.reactions.length > 0
-      ? msg.reactions.map((r) => `${r.emoji}:${r.count}:${r.byMe ? 1 : 0}`).join(',')
+      ? msg.reactions
+          .map((r) => {
+            const senders = Array.isArray(r.senders)
+              ? r.senders.map((s) => s.identity || (s.isSelf ? 'self' : s.name || '')).join('+')
+              : '';
+            return `${r.emoji}:${r.count}:${r.byMe ? 1 : 0}:${senders}`;
+          })
+          .join(',')
       : '';
   const quoteSig = msg.quote
     ? `${msg.quote.id || ''}:${msg.quote.deleted ? 1 : 0}:${msg.quote.notFound ? 1 : 0}:${msg.quote.text || ''}`
@@ -2812,6 +2827,7 @@ async function openConversation(chatId, { fromPopstate = false } = {}) {
     clearPendingAttachment();
     clearPendingLinkPreview();
     state.dismissedLinkPreviewUrl = null;
+    state.lastPastedLinkPreview = null;
     closeEmojiMenu();
     wordPredict.resetScope();
     delete els.messagesScroll.dataset.renderedChatId;
@@ -2824,6 +2840,15 @@ async function openConversation(chatId, { fromPopstate = false } = {}) {
   const gen = ++state.fetchGen;
   state.activeChatId = chatId;
   consumePendingShareIntoComposer(chatId, conv);
+  if (state.linkPreviewEnabled && !state.pendingLinkPreview && els.composerInput.value) {
+    const draftUrl = extractFirstHttpUrl(els.composerInput.value);
+    if (draftUrl) {
+      const cachedPreview = linkPreviewClient.getCached(draftUrl);
+      if (cachedPreview) {
+        renderReadyLinkPreview(chatId, draftUrl, cachedPreview);
+      }
+    }
+  }
   els.appView.classList.add('has-open-chat');
   if (!fromPopstate) {
     const hash = '#chat=' + encodeURIComponent(chatId);
@@ -2908,6 +2933,7 @@ function closeConversation({ fromPopstate = false } = {}) {
   clearPendingAttachment();
   clearPendingLinkPreview();
   state.dismissedLinkPreviewUrl = null;
+  state.lastPastedLinkPreview = null;
   closeEmojiMenu();
   wordPredict.resetScope();
   state.fetchGen++;
@@ -3504,13 +3530,36 @@ function extractFirstHttpUrl(text) {
   return null;
 }
 
+const linkPreviewClient = new LinkPreviewClient({
+  fetchPreview: async (url, { signal }) => {
+    const res = await apiFetch('/v1/link-preview', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url }),
+      signal,
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!data?.found || !isValidLinkPreviewPayload(data.preview)) return null;
+    return data.preview;
+  },
+});
+
+function isLinkPreviewUrlDismissed(url) {
+  if (!state.dismissedLinkPreviewUrl || !url) return false;
+  const dismissedKey = normalizeLinkPreviewUrl(state.dismissedLinkPreviewUrl) ?? state.dismissedLinkPreviewUrl;
+  const targetKey = normalizeLinkPreviewUrl(url) ?? url;
+  return dismissedKey === targetKey;
+}
+
 function clearPendingLinkPreview({ rememberDismissed = false } = {}) {
   if (rememberDismissed && state.pendingLinkPreview?.url) {
-    state.dismissedLinkPreviewUrl = state.pendingLinkPreview.url;
+    const dismissedUrl = state.pendingLinkPreview.url;
+    state.dismissedLinkPreviewUrl = normalizeLinkPreviewUrl(dismissedUrl) ?? dismissedUrl;
+    state.lastPastedLinkPreview = null;
   }
-  if (state.pendingLinkPreview?.controller) {
-    state.pendingLinkPreview.controller.abort();
-  }
+  // Detach UI binding only; decoupled in-flight fetches in linkPreviewClient
+  // finish warming the cache for subsequent chats instead of being aborted.
   state.linkPreviewGen++;
   state.pendingLinkPreview = null;
   if (els.linkPreviewBar) {
@@ -3525,6 +3574,45 @@ function clearPendingLinkPreview({ rememberDismissed = false } = {}) {
   }
   if (els.linkPreviewInsert) {
     els.linkPreviewInsert.hidden = true;
+  }
+}
+
+function renderReadyLinkPreview(chatId, url, preview) {
+  state.pendingLinkPreview = {
+    chatId,
+    url,
+    status: 'ready',
+    preview,
+  };
+
+  const metaSuffix =
+    preview.kind === 'youtube' && preview.author
+      ? `YouTube · ${preview.author}`
+      : preview.siteName || '';
+  const titleLine =
+    metaSuffix && !preview.title.toLowerCase().endsWith(metaSuffix.toLowerCase())
+      ? `${preview.title} (${metaSuffix})`
+      : preview.title;
+
+  if (els.linkPreviewBar) {
+    els.linkPreviewBar.dataset.previewChatId = chatId;
+    els.linkPreviewBar.classList.remove('is-loading');
+    els.linkPreviewBar.hidden = false;
+  }
+  if (els.linkPreviewTitle) {
+    setEmojifiedText(els.linkPreviewTitle, titleLine);
+  }
+  if (els.linkPreviewDesc) {
+    if (preview.description) {
+      setEmojifiedText(els.linkPreviewDesc, preview.description);
+      els.linkPreviewDesc.hidden = false;
+    } else {
+      els.linkPreviewDesc.textContent = 'Wird beim Senden als Kontextzeile über dem Link mitgeschickt';
+      els.linkPreviewDesc.hidden = false;
+    }
+  }
+  if (els.linkPreviewInsert) {
+    els.linkPreviewInsert.hidden = false;
   }
 }
 
@@ -3560,24 +3648,33 @@ function insertPendingLinkPreviewIntoComposer() {
 async function requestLinkPreview(url) {
   const chatId = state.activeChatId;
   if (!state.authenticated || !chatId || !state.linkPreviewEnabled || !url) return;
-  if (state.dismissedLinkPreviewUrl === url) return;
+  if (isLinkPreviewUrlDismissed(url)) return;
+  const targetKey = normalizeLinkPreviewUrl(url);
+  if (!targetKey) return;
   if (
     state.pendingLinkPreview &&
     state.pendingLinkPreview.chatId === chatId &&
-    state.pendingLinkPreview.url === url
+    (state.pendingLinkPreview.url === url ||
+      normalizeLinkPreviewUrl(state.pendingLinkPreview.url) === targetKey)
   ) {
     return;
   }
   if (!els.composerInput.value.includes(url)) return;
 
+  // Fast synchronous hit: attach cached preview immediately with zero network RTT.
+  const cached = linkPreviewClient.getCached(url);
+  if (cached) {
+    clearPendingLinkPreview();
+    renderReadyLinkPreview(chatId, url, cached);
+    return;
+  }
+
   clearPendingLinkPreview();
   const gen = state.linkPreviewGen;
-  const controller = new AbortController();
   state.pendingLinkPreview = {
     chatId,
     url,
     status: 'loading',
-    controller,
   };
 
   if (els.linkPreviewBar) {
@@ -3596,70 +3693,17 @@ async function requestLinkPreview(url) {
     els.linkPreviewInsert.hidden = true;
   }
 
-  try {
-    const res = await apiFetch('/v1/link-preview', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ url }),
-      signal: controller.signal,
-    });
-    if (gen !== state.linkPreviewGen || state.activeChatId !== chatId) return;
-    if (!els.composerInput.value.includes(url)) {
-      clearPendingLinkPreview();
-      return;
-    }
-    if (!res.ok) {
-      clearPendingLinkPreview();
-      return;
-    }
-    const data = await res.json();
-    if (gen !== state.linkPreviewGen || state.activeChatId !== chatId) return;
-    if (!data?.found || !data?.preview?.formattedText) {
-      clearPendingLinkPreview();
-      return;
-    }
-    const preview = data.preview;
-    state.pendingLinkPreview = {
-      chatId,
-      url,
-      status: 'ready',
-      preview,
-    };
-
-    const metaSuffix =
-      preview.kind === 'youtube' && preview.author
-        ? `YouTube · ${preview.author}`
-        : preview.siteName || '';
-    const titleLine =
-      metaSuffix && !preview.title.toLowerCase().endsWith(metaSuffix.toLowerCase())
-        ? `${preview.title} (${metaSuffix})`
-        : preview.title;
-
-    if (els.linkPreviewBar) {
-      els.linkPreviewBar.classList.remove('is-loading');
-      els.linkPreviewBar.hidden = false;
-    }
-    if (els.linkPreviewTitle) {
-      setEmojifiedText(els.linkPreviewTitle, titleLine);
-    }
-    if (els.linkPreviewDesc) {
-      if (preview.description) {
-        setEmojifiedText(els.linkPreviewDesc, preview.description);
-        els.linkPreviewDesc.hidden = false;
-      } else {
-        els.linkPreviewDesc.textContent = 'Wird beim Senden als Kontextzeile über dem Link mitgeschickt';
-        els.linkPreviewDesc.hidden = false;
-      }
-    }
-    if (els.linkPreviewInsert) {
-      els.linkPreviewInsert.hidden = false;
-    }
-  } catch (err) {
-    if (err?.name === 'AbortError') return;
-    if (gen === state.linkPreviewGen) {
-      clearPendingLinkPreview();
-    }
+  const preview = await linkPreviewClient.resolve(url);
+  if (gen !== state.linkPreviewGen || state.activeChatId !== chatId) return;
+  if (!els.composerInput.value.includes(url) || isLinkPreviewUrlDismissed(url)) {
+    clearPendingLinkPreview();
+    return;
   }
+  if (!preview) {
+    clearPendingLinkPreview();
+    return;
+  }
+  renderReadyLinkPreview(chatId, url, preview);
 }
 
 function arrayBufferToBase64(buf) {
@@ -4059,6 +4103,7 @@ async function sendCurrentMessage() {
   const attachment = attachments[0] || null;
   const forceSendAsFile = Boolean(els.attachmentSendAsFile?.checked || state.sendAttachmentAsFile);
   const linkPreview = state.pendingLinkPreview;
+  const lastPasted = state.lastPastedLinkPreview;
   if (!rawText && attachments.length === 0) return;
   if (attachment && attachment.chatId && attachment.chatId !== chatId) {
     clearPendingAttachment();
@@ -4066,13 +4111,33 @@ async function sendCurrentMessage() {
   }
   const quoteMessageId = attachments.length > 0 ? undefined : messageActions.consumeQuoteMessageId(chatId);
 
-  const text =
-    !attachment &&
-    linkPreview &&
-    linkPreview.status === 'ready' &&
-    linkPreview.chatId === chatId &&
-    rawText.includes(linkPreview.url)
-      ? applyLinkPreviewToComposerText(rawText, linkPreview.preview, linkPreview.url)
+  const activePreviewUrl =
+    !attachment && state.linkPreviewEnabled
+      ? (linkPreview && linkPreview.chatId === chatId && rawText.includes(linkPreview.url)
+          ? linkPreview.url
+          : lastPasted && lastPasted.chatId === chatId && rawText.includes(lastPasted.url)
+            ? lastPasted.url
+            : null)
+      : null;
+  const previewDismissed = Boolean(activePreviewUrl && isLinkPreviewUrlDismissed(activePreviewUrl));
+  let resolvedPreview =
+    activePreviewUrl && !previewDismissed
+      ? (linkPreview &&
+         linkPreview.status === 'ready' &&
+         linkPreview.chatId === chatId &&
+         linkPreview.preview &&
+         rawText.includes(linkPreview.url)
+           ? linkPreview.preview
+           : linkPreviewClient.getCached(activePreviewUrl))
+      : null;
+  const shouldGraceWait =
+    Boolean(activePreviewUrl && !previewDismissed && !resolvedPreview) &&
+    ((linkPreview?.status === 'loading' && linkPreview.chatId === chatId) ||
+      linkPreviewClient.isInFlight(activePreviewUrl));
+
+  let text =
+    resolvedPreview && activePreviewUrl && rawText.includes(activePreviewUrl)
+      ? applyLinkPreviewToComposerText(rawText, resolvedPreview, activePreviewUrl)
       : rawText;
 
   state.sending = true;
@@ -4088,12 +4153,24 @@ async function sendCurrentMessage() {
   clearPendingAttachment();
   clearPendingLinkPreview();
   state.dismissedLinkPreviewUrl = null;
+  state.lastPastedLinkPreview = null;
   updateSendButtonState();
   const idemKey = crypto.randomUUID ? crypto.randomUUID() : `web-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const createdAt = new Date().toISOString();
   let filePayload = null;
 
   try {
+    if (shouldGraceWait && activePreviewUrl) {
+      const waitedPreview = await linkPreviewClient.waitForInFlight(
+        activePreviewUrl,
+        DEFAULT_LINK_PREVIEW_SEND_GRACE_MS,
+      );
+      if (!state.authenticated) return;
+      if (waitedPreview && rawText.includes(activePreviewUrl)) {
+        resolvedPreview = waitedPreview;
+        text = applyLinkPreviewToComposerText(rawText, waitedPreview, activePreviewUrl);
+      }
+    }
     let res;
     if (attachments.length > 0) {
       for (let idx = 0; idx < attachments.length; idx++) {
@@ -4193,12 +4270,40 @@ let wsRefreshTimer = null;
 let wsPendingConvs = false;
 let wsPendingMsgChatId = null;
 let wsPendingMsgStickBottom = false;
+const wsPendingOlderMsgIds = new Map();
 
-function scheduleWsRefresh({ conversations = false, msgChatId = null, stickBottom = false } = {}) {
+async function refreshOlderMutatedMessages(chatId, messageIds, expectedGen) {
+  for (const msgId of messageIds) {
+    if (state.activeChatId !== chatId || expectedGen !== state.fetchGen) return;
+    try {
+      const qs = new URLSearchParams({ around: msgId, limit: '5' });
+      const res = await apiFetch(`/v1/conversations/${encodeURIComponent(chatId)}/messages?${qs.toString()}`);
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (state.activeChatId !== chatId || expectedGen !== state.fetchGen) return;
+      const fetched = Array.isArray(data.messages) ? data.messages : [];
+      if (messageHistory.patchMessages(chatId, fetched)) {
+        renderMessages(chatId, { stickBottom: false, preserveScroll: true });
+      }
+    } catch {
+      // ignore transient refresh failure
+    }
+  }
+}
+
+function scheduleWsRefresh({ conversations = false, msgChatId = null, stickBottom = false, olderMessageId = null } = {}) {
   if (conversations) wsPendingConvs = true;
   if (msgChatId) {
     wsPendingMsgChatId = msgChatId;
     wsPendingMsgStickBottom = wsPendingMsgStickBottom || stickBottom;
+    if (olderMessageId) {
+      let idSet = wsPendingOlderMsgIds.get(msgChatId);
+      if (!idSet) {
+        idSet = new Set();
+        wsPendingOlderMsgIds.set(msgChatId, idSet);
+      }
+      idSet.add(String(olderMessageId));
+    }
   }
   if (wsRefreshTimer !== null) return;
   wsRefreshTimer = setTimeout(() => {
@@ -4206,14 +4311,20 @@ function scheduleWsRefresh({ conversations = false, msgChatId = null, stickBotto
     const doConvs = wsPendingConvs;
     const targetChat = wsPendingMsgChatId;
     const stick = wsPendingMsgStickBottom;
+    const olderIds = targetChat ? Array.from(wsPendingOlderMsgIds.get(targetChat) ?? []) : [];
     wsPendingConvs = false;
     wsPendingMsgChatId = null;
     wsPendingMsgStickBottom = false;
+    wsPendingOlderMsgIds.clear();
     if (doConvs) {
       void refreshConversations();
     }
     if (targetChat && targetChat === state.activeChatId) {
-      void loadMessages(targetChat, { stickBottom: stick, gen: state.fetchGen });
+      const gen = state.fetchGen;
+      void loadMessages(targetChat, { stickBottom: stick, gen });
+      if (olderIds.length > 0) {
+        void refreshOlderMutatedMessages(targetChat, olderIds, gen);
+      }
     }
   }, 60);
 }
@@ -4230,9 +4341,18 @@ function connectEventsWs() {
   state.ws = ws;
 
   ws.addEventListener('open', () => {
+    const wasReconnect = state.wsHasConnected;
+    state.wsHasConnected = true;
     state.wsRetryMs = 1000;
     updateConnectionBadge('ready', 'Online');
     void localOutbox.flushAll();
+    if (wasReconnect) {
+      scheduleWsRefresh({
+        conversations: true,
+        msgChatId: state.activeChatId || null,
+        stickBottom: false,
+      });
+    }
   });
 
   ws.addEventListener('message', (ev) => {
@@ -4290,6 +4410,21 @@ function connectEventsWs() {
         messageHistory.removeMessage(parsed.chatId, String(parsed.payload.messageId));
       }
       const isActiveChat = Boolean(parsed.chatId && parsed.chatId === state.activeChatId);
+      let olderMutatedId = null;
+      if (parsed.chatId && (parsed.type === 'message.updated' || parsed.type === 'message.status')) {
+        const mutatedMsgId = parsed.payload?.messageId ? String(parsed.payload.messageId) : null;
+        if (isActiveChat && mutatedMsgId) {
+          const rendered = messageHistory.getRendered(parsed.chatId);
+          const idx = rendered.findIndex((m) => String(m.id) === mutatedMsgId);
+          const tailStart = Math.max(0, rendered.length - INITIAL_RENDER_COUNT);
+          if (idx >= 0 && idx < tailStart) {
+            olderMutatedId = mutatedMsgId;
+          }
+          messageHistory.invalidateOlderCache(parsed.chatId);
+        } else if (!isActiveChat && parsed.type === 'message.updated') {
+          messageHistory.invalidateOlderCache(parsed.chatId);
+        }
+      }
       scheduleWsRefresh({
         conversations: true,
         msgChatId: isActiveChat ? parsed.chatId : null,
@@ -4297,6 +4432,7 @@ function connectEventsWs() {
           isActiveChat && parsed.type !== 'message.updated' && parsed.type !== 'message.deleted'
             ? isNearBottom(els.messagesScroll)
             : false,
+        olderMessageId: olderMutatedId,
       });
       if (parsed.type === 'message.received' && parsed.chatId) {
         const convMeta = state.conversations.find((c) => c.chatId === parsed.chatId);
@@ -4345,10 +4481,16 @@ function connectEventsWs() {
 
 function showLogin() {
   state.authenticated = false;
+  state.wsHasConnected = false;
+  wsPendingOlderMsgIds.clear();
   cancelPendingHistoryTimers();
   dictation.cancel();
   messageActions.resetForChatChange();
   state.draftsByChat.clear();
+  clearPendingLinkPreview();
+  state.dismissedLinkPreviewUrl = null;
+  state.lastPastedLinkPreview = null;
+  linkPreviewClient.clear();
   revokeInlineMediaBlobs();
   messageHistory.wipe();
   chatRowCache.clear();
@@ -5309,6 +5451,10 @@ els.composerInput.addEventListener('input', (ev) => {
   const val = els.composerInput.value;
   if (!val.trim()) {
     state.dismissedLinkPreviewUrl = null;
+    state.lastPastedLinkPreview = null;
+  }
+  if (state.lastPastedLinkPreview && !val.includes(state.lastPastedLinkPreview.url)) {
+    state.lastPastedLinkPreview = null;
   }
   if (state.pendingLinkPreview && !val.includes(state.pendingLinkPreview.url)) {
     clearPendingLinkPreview();
@@ -5320,6 +5466,7 @@ els.composerInput.addEventListener('input', (ev) => {
   ) {
     const pastedUrl = extractFirstHttpUrl(val);
     if (pastedUrl) {
+      state.lastPastedLinkPreview = { chatId: state.activeChatId, url: pastedUrl };
       void requestLinkPreview(pastedUrl);
     }
   }
@@ -5480,6 +5627,7 @@ document.addEventListener('paste', (ev) => {
   if (ev.target === els.composerInput) {
     const pastedText = dt.getData('text/plain') || '';
     let effectivePastedText = pastedText;
+    let cleanedInsertedSynchronously = false;
     if (state.cleanLinksOnPaste && pastedText) {
       const cleaned = cleanLinksInText(pastedText);
       if (cleaned.changed) {
@@ -5490,6 +5638,7 @@ document.addEventListener('paste', (ev) => {
         const originalText = pastedText;
         const targetChatId = state.activeChatId;
         insertComposerText(input, insertedText);
+        cleanedInsertedSynchronously = true;
         effectivePastedText = insertedText;
         const toastLabel =
           cleaned.cleanedCount === 1
@@ -5519,12 +5668,17 @@ document.addEventListener('paste', (ev) => {
     if (state.linkPreviewEnabled) {
       const pastedUrl = extractFirstHttpUrl(effectivePastedText);
       if (pastedUrl) {
-        if (state.dismissedLinkPreviewUrl !== pastedUrl) {
+        if (!isLinkPreviewUrlDismissed(pastedUrl)) {
           state.dismissedLinkPreviewUrl = null;
         }
-        queueMicrotask(() => {
+        state.lastPastedLinkPreview = { chatId: state.activeChatId, url: pastedUrl };
+        if (cleanedInsertedSynchronously) {
           void requestLinkPreview(pastedUrl);
-        });
+        } else {
+          queueMicrotask(() => {
+            void requestLinkPreview(pastedUrl);
+          });
+        }
       }
     }
   }

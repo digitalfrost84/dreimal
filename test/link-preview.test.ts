@@ -24,6 +24,8 @@ import {
 import { CoreMetaStore, sha256Hex } from '../src/meta-store.ts';
 import type { ThreemaRuntime } from '../src/runtime-types.ts';
 import { ThreemaCoreServer } from '../src/server.ts';
+// @ts-expect-error pure browser ESM module tested directly in Node
+import { LinkPreviewClient, isValidLinkPreviewPayload, normalizeLinkPreviewUrl } from '../web/link-preview-client.js';
 
 describe('LinkPreview SSRF & URL validation', () => {
     it('blocks private, loopback, link-local, Tailscale, and mapped IPs while allowing public IPs', () => {
@@ -682,5 +684,199 @@ describe('YouTube timestamp context (Stage A)', () => {
             assert.equal(res.formattedText, '*Fast OEmbed* (YouTube · Channel · ab 00:42)');
         }
         assert.equal(playerCalls, 3, '4th video should skip InnerTube while circuit breaker is open');
+    });
+});
+
+describe('LinkPreviewService cache discipline (monotonic TTL, LRU, no negative error caching)', () => {
+    it('uses monotonic clock for TTL, refreshes LRU on hit, and never caches transient failures', async () => {
+        let clockMs = 1_000;
+        let transientFlake = true;
+        const callsByPath: Record<string, number> = {};
+
+        const svc = new LinkPreviewService({
+            now: () => clockMs,
+            cacheTtlMs: 10_000,
+            maxCacheEntries: 2,
+            resolveAddresses: async () => [{ address: '93.184.216.34', family: 4 as const }],
+            customFetch: async (url) => {
+                callsByPath[url.pathname] = (callsByPath[url.pathname] ?? 0) + 1;
+                if (url.pathname === '/flaky' && transientFlake) {
+                    return { status: 503, headers: {} as Record<string, string>, body: new Uint8Array(0) };
+                }
+                return {
+                    status: 200,
+                    headers: { 'content-type': 'text/html; charset=utf-8' },
+                    body: Buffer.from(`<html><head><title>Page ${url.pathname}</title></head></html>`),
+                };
+            },
+        });
+
+        // 1. Transient error must NOT be cached
+        assert.equal(await svc.fetchPreview('https://cache.example.com/flaky'), null);
+        transientFlake = false;
+        const recovered = await svc.fetchPreview('https://cache.example.com/flaky');
+        assert.ok(recovered);
+        assert.equal(recovered.title, 'Page /flaky');
+        assert.equal(callsByPath['/flaky'], 2);
+
+        // 2. LRU eviction: fill /a and /b (evicting /flaky), touch /a, insert /c -> /b evicted, /a retained
+        assert.ok(await svc.fetchPreview('https://cache.example.com/a'));
+        assert.ok(await svc.fetchPreview('https://cache.example.com/b'));
+        assert.ok(await svc.fetchPreview('https://cache.example.com/a')); // refresh /a recency
+        assert.equal(callsByPath['/a'], 1);
+        assert.ok(await svc.fetchPreview('https://cache.example.com/c'));
+        assert.ok(await svc.fetchPreview('https://cache.example.com/a')); // still cached!
+        assert.equal(callsByPath['/a'], 1, '/a must survive eviction because it was touched');
+        assert.ok(await svc.fetchPreview('https://cache.example.com/b')); // evicted -> refetched
+        assert.equal(callsByPath['/b'], 2, '/b should have been evicted as LRU');
+
+        // 3. Monotonic TTL expiry
+        clockMs += 10_001;
+        assert.ok(await svc.fetchPreview('https://cache.example.com/b'));
+        assert.equal(callsByPath['/b'], 3, 'expired entry must refetch after monotonic TTL');
+    });
+});
+
+describe('LinkPreviewClient (web/link-preview-client.js)', () => {
+    const mkPreview = (title: string) => ({
+        url: 'https://news.example.com/story',
+        kind: 'web',
+        title,
+        siteName: 'Example News',
+        formattedText: `*${title}* (Example News)`,
+    });
+
+    it('normalizes URLs, validates payloads, and serves synchronous LRU hits without extra network calls', async () => {
+        assert.equal(
+            normalizeLinkPreviewUrl('  HTTPS://Example.COM/path?a=1#frag  '),
+            'https://example.com/path?a=1',
+        );
+        assert.equal(normalizeLinkPreviewUrl('javascript:alert(1)'), null);
+        assert.equal(normalizeLinkPreviewUrl('https://user:pass@example.com/'), null);
+        assert.equal(isValidLinkPreviewPayload(mkPreview('Ok')), true);
+        assert.equal(isValidLinkPreviewPayload({ title: '', formattedText: '' }), false);
+        assert.equal(isValidLinkPreviewPayload(null), false);
+
+        let clockMs = 100;
+        let fetches = 0;
+        const client = new LinkPreviewClient({
+            now: () => clockMs,
+            ttlMs: 5_000,
+            maxEntries: 2,
+            fetchPreview: async (url: string) => {
+                fetches++;
+                return mkPreview(`Title ${url}`);
+            },
+        });
+
+        assert.equal(client.getCached('https://example.com/1#top'), null);
+        const p1 = await client.resolve('https://example.com/1#top');
+        assert.ok(p1);
+        assert.equal(fetches, 1);
+
+        // Repeat with different hash & uppercase host -> synchronous 0ms hit, zero extra fetch
+        const syncHit = client.getCached('HTTPS://EXAMPLE.COM/1#bottom');
+        assert.deepEqual(syncHit, p1);
+        assert.equal(fetches, 1);
+
+        // LRU eviction: add /2, touch /1, add /3 -> /2 evicted, /1 kept
+        await client.resolve('https://example.com/2');
+        assert.ok(client.getCached('https://example.com/1'));
+        await client.resolve('https://example.com/3');
+        assert.equal(client.size, 2);
+        assert.ok(client.getCached('https://example.com/1'));
+        assert.equal(client.getCached('https://example.com/2'), null);
+
+        // Monotonic TTL expiry
+        clockMs += 5_001;
+        assert.equal(client.getCached('https://example.com/1'), null);
+        assert.equal(client.size, 1);
+    });
+
+    it('coalesces concurrent fetches, fences stale writes, never caches errors, and bounds waitForInFlight without aborting background warmup', async () => {
+        let clockMs = 0;
+        let fetchCount = 0;
+        let resolveSlow: ((v: unknown) => void) | null = null;
+        let slowAborted = false;
+
+        const client = new LinkPreviewClient({
+            now: () => clockMs,
+            ttlMs: 60_000,
+            fetchTimeoutMs: 5_000,
+            fetchPreview: async (url: string, opts: { signal: AbortSignal }) => {
+                fetchCount++;
+                if (url.endsWith('/error')) {
+                    throw new Error('network down');
+                }
+                if (url.endsWith('/empty')) {
+                    return null;
+                }
+                if (url.endsWith('/slow')) {
+                    return await new Promise((resolve) => {
+                        opts.signal.addEventListener('abort', () => {
+                            slowAborted = true;
+                            resolve(null);
+                        });
+                        resolveSlow = resolve;
+                    });
+                }
+                return mkPreview('Fast');
+            },
+        });
+
+        // Errors & empty responses never enter cache
+        assert.equal(await client.resolve('https://example.com/error'), null);
+        assert.equal(await client.resolve('https://example.com/empty'), null);
+        assert.equal(client.size, 0);
+
+        // Coalescing: two concurrent resolves issue only 1 fetch
+        const r1 = client.resolve('https://example.com/slow');
+        const r2 = client.resolve('https://example.com/slow');
+        assert.equal(fetchCount, 3);
+        assert.equal(client.isInFlight('https://example.com/slow'), true);
+
+        // Grace wait times out cleanly at 30ms WITHOUT aborting the background fetch
+        const timedOut = await client.waitForInFlight('https://example.com/slow', 30);
+        assert.equal(timedOut, null);
+        assert.equal(slowAborted, false, 'grace-wait timeout must NOT abort background fetch');
+        assert.equal(client.isInFlight('https://example.com/slow'), true);
+
+        // Background fetch finishes -> both coalesced callers & cache receive the preview
+        const slowPreview = mkPreview('Slow Story');
+        resolveSlow!(slowPreview);
+        const [res1, res2] = await Promise.all([r1, r2]);
+        assert.deepEqual(res1, slowPreview);
+        assert.deepEqual(res2, slowPreview);
+        assert.deepEqual(client.getCached('https://example.com/slow'), slowPreview);
+
+        // waitForInFlight resolves immediately when cache is warm
+        assert.deepEqual(await client.waitForInFlight('https://example.com/slow', 10), slowPreview);
+
+        // clear() wipes cache, aborts active fetches, and epoch-fences late resolvers
+        let resolvePreLogout: ((v: unknown) => void) | null = null;
+        let preLogoutAborted = false;
+        const client2 = new LinkPreviewClient({
+            now: () => clockMs,
+            fetchPreview: async (_url: string, opts: { signal: AbortSignal }) =>
+                await new Promise((resolve) => {
+                    opts.signal.addEventListener('abort', () => {
+                        preLogoutAborted = true;
+                    });
+                    resolvePreLogout = resolve;
+                }),
+        });
+        const preLogoutPromise = client2.resolve('https://example.com/private');
+        client2.clear();
+        assert.equal(preLogoutAborted, true);
+        // Even if an underlying transport ignores AbortSignal and still resolves, epoch fence drops it
+        resolvePreLogout!(mkPreview('Leaked Secret'));
+        assert.equal(await preLogoutPromise, null);
+        assert.equal(client2.getCached('https://example.com/private'), null);
+
+        // Strict writer fencing via _storeCache: older startedAt cannot overwrite newer entry
+        clockMs = 1000;
+        client2._storeCache('https://example.com/race', mkPreview('Fresh'), 500);
+        client2._storeCache('https://example.com/race', mkPreview('Stale'), 200);
+        assert.equal(client2.getCached('https://example.com/race')?.title, 'Fresh');
     });
 });

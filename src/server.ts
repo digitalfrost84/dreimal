@@ -178,6 +178,7 @@ const STATIC_ASSETS: Record<
     '/text-format.js': { file: 'text-format.js', contentType: 'application/javascript; charset=utf-8' },
     '/clean-links.js': { file: 'clean-links.js', contentType: 'application/javascript; charset=utf-8' },
     '/clean-urls-rules.js': { file: 'clean-urls-rules.js', contentType: 'application/javascript; charset=utf-8' },
+    '/link-preview-client.js': { file: 'link-preview-client.js', contentType: 'application/javascript; charset=utf-8' },
     '/share-target.js': { file: 'share-target.js', contentType: 'application/javascript; charset=utf-8' },
     '/message-preview.js': { file: 'message-preview.js', contentType: 'application/javascript; charset=utf-8' },
     '/message-actions.js': { file: 'message-actions.js', contentType: 'application/javascript; charset=utf-8' },

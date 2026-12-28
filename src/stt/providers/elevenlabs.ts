@@ -10,8 +10,19 @@ import {
 export const ELEVENLABS_DEFAULT_BASE_URL = 'wss://api.elevenlabs.io';
 export const ELEVENLABS_DEFAULT_MODEL = 'scribe_v2_realtime';
 export const ELEVENLABS_SCRIBE_V3_MODEL = 'scribe_v3_live';
-// Snappy VAD silence threshold (0.6s) matching our dictation feel while avoiding mid-word cuts.
-export const ELEVENLABS_DEFAULT_VAD_SILENCE_SECS = 0.6;
+// Minimum normalized PCM16 RMS (~ -42 dBFS) to treat a trailing chunk as speech worth committing on stop.
+const TRAILING_SPEECH_RMS_THRESHOLD = 0.008;
+
+function computePcm16Rms(frame: Buffer): number {
+    const samples = frame.length >> 1;
+    if (samples === 0) return 0;
+    let sumSq = 0;
+    for (let i = 0; i < samples; i++) {
+        const norm = frame.readInt16LE(i * 2) / 32768;
+        sumSq += norm * norm;
+    }
+    return Math.sqrt(sumSq / samples);
+}
 
 interface ElevenLabsEvent {
     readonly message_type?: string;
@@ -33,6 +44,8 @@ export interface ElevenLabsSttOptions {
     readonly defaultLanguage?: string;
     /** Default native ElevenLabs `no_verbatim` setting when session cleanup mode is 'clean' (default: true). */
     readonly defaultNoVerbatim?: boolean;
+    /** ElevenLabs background audio / noise / click filtering (default: true). */
+    readonly filterBackgroundAudio?: boolean;
     /** Optional domain keyterms (max 100 on v2, max 1000 on scribe_v3_live) passed to ElevenLabs `keyterms` query params. */
     readonly keyterms?: readonly string[];
     /** Scribe v3 Live: enable mid-session multilingual tracking (default: true when language is auto). */
@@ -118,6 +131,7 @@ export function createElevenLabsSttProvider(options: ElevenLabsSttOptions): SttP
         options.label?.trim() || (isV3 ? 'ElevenLabs Scribe v3' : 'ElevenLabs Scribe v2');
     const defaultLang = sanitizeLanguageCode(options.defaultLanguage);
     const defaultNoVerbatim = options.defaultNoVerbatim !== false;
+    const filterBackgroundAudio = options.filterBackgroundAudio !== false;
     const keyterms = normalizeKeyterms(options.keyterms, isV3 ? 1000 : 100);
     const secondaryLanguages = isV3
         ? (options.secondaryLanguages ?? [])
@@ -128,7 +142,7 @@ export function createElevenLabsSttProvider(options: ElevenLabsSttOptions): SttP
         isV3 && typeof options.transcriptEdit === 'string' && options.transcriptEdit.trim().length > 0
             ? options.transcriptEdit.trim().slice(0, 2000)
             : undefined;
-    const vadSilenceSecs = options.vadSilenceThresholdSecs ?? ELEVENLABS_DEFAULT_VAD_SILENCE_SECS;
+    const vadSilenceSecs = options.vadSilenceThresholdSecs;
     const connectTimeoutMs = options.connectTimeoutMs ?? 10_000;
 
     return {
@@ -149,7 +163,8 @@ export function createElevenLabsSttProvider(options: ElevenLabsSttOptions): SttP
             let cancelled = false;
             let closed = false;
             let draining = false;
-            let sentAudioSinceLastCommit = false;
+            let hasSpeechSinceLastCommit = false;
+            let hasPendingPartial = false;
             let pendingTimestampEcho: string | undefined;
             let drainResolve: (() => void) | null = null;
 
@@ -163,6 +178,7 @@ export function createElevenLabsSttProvider(options: ElevenLabsSttOptions): SttP
                 if (useNoVerbatim) {
                     url.searchParams.set('no_verbatim', 'true');
                 }
+                url.searchParams.set('filter_background_audio', String(filterBackgroundAudio));
                 for (const term of keyterms) {
                     url.searchParams.append('keyterms', term);
                 }
@@ -181,7 +197,7 @@ export function createElevenLabsSttProvider(options: ElevenLabsSttOptions): SttP
                         url.searchParams.set('transcript_edit', transcriptEdit);
                     }
                 }
-                if (vadSilenceSecs >= 0.3 && vadSilenceSecs <= 3.0) {
+                if (vadSilenceSecs !== undefined && vadSilenceSecs >= 0.3 && vadSilenceSecs <= 3.0) {
                     url.searchParams.set('vad_silence_threshold_secs', String(vadSilenceSecs));
                 }
                 if (options.vadThreshold !== undefined && options.vadThreshold >= 0.1 && options.vadThreshold <= 0.9) {
@@ -348,6 +364,7 @@ export function createElevenLabsSttProvider(options: ElevenLabsSttOptions): SttP
                             switch (ev.message_type) {
                                 case 'partial_transcript':
                                     if (typeof ev.text === 'string') {
+                                        hasPendingPartial = ev.text.trim().length > 0;
                                         req.callbacks.onPartial(ev.text);
                                     }
                                     return;
@@ -360,7 +377,8 @@ export function createElevenLabsSttProvider(options: ElevenLabsSttOptions): SttP
                                     if (isEcho) {
                                         return;
                                     }
-                                    sentAudioSinceLastCommit = false;
+                                    hasSpeechSinceLastCommit = false;
+                                    hasPendingPartial = false;
                                     if (typeof ev.text === 'string' && ev.text.trim().length > 0) {
                                         req.callbacks.onTranscript(ev.text);
                                     }
@@ -410,7 +428,9 @@ export function createElevenLabsSttProvider(options: ElevenLabsSttOptions): SttP
                         return;
                     }
                     if (frame.length === 0) return;
-                    sentAudioSinceLastCommit = true;
+                    if (computePcm16Rms(frame) >= TRAILING_SPEECH_RMS_THRESHOLD) {
+                        hasSpeechSinceLastCommit = true;
+                    }
                     ws.send(
                         JSON.stringify({
                             message_type: 'input_audio_chunk',
@@ -430,8 +450,9 @@ export function createElevenLabsSttProvider(options: ElevenLabsSttOptions): SttP
 
                     draining = true;
 
-                    // If VAD already committed all audio we sent, close immediately without waiting!
-                    if (!sentAudioSinceLastCommit) {
+                    // If VAD already committed all speech and no speech or pending partial arrived since,
+                    // close cleanly without forcing a manual commit on a silent/noise tail.
+                    if (!hasSpeechSinceLastCommit && !hasPendingPartial) {
                         teardownSocket(false);
                         emitCloseOnce();
                         return Promise.resolve();

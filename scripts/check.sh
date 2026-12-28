@@ -45,6 +45,7 @@ else
     test/text-format.test.ts \
     test/emoji.test.ts \
     test/word-predict.test.ts \
+    test/remote-message-mutations.test.ts \
     packages/openclaw-dreimal/test/plugin.test.ts
 fi
 
